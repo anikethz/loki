@@ -24,7 +24,7 @@ fn draft(title: &str) -> EntryDraft {
         )],
         notes: format!("{title}-NOTE-private"),
         tags: vec![format!("{title}-tag")],
-        access: AccessPolicy::Ask,
+        access: AccessPolicy::Ask.into(),
     }
 }
 
@@ -76,7 +76,7 @@ fn create_with_default_settings_round_trips() {
 fn every_field_survives_save_and_load() {
     let (_dir, path, mut vault) = new_vault();
     let mut wanted = draft("Ünïcode \"quoted\" 🔑");
-    wanted.access = AccessPolicy::Allow;
+    wanted.access = AccessPolicy::Allow.into();
     wanted.notes = "line one\nline two\ttab \0 nul".into();
     wanted.urls = vec!["https://a.example".into(), "http://b.example".into()];
     let id = vault.add(wanted.clone()).unwrap();
@@ -91,7 +91,7 @@ fn every_field_survives_save_and_load() {
     assert_eq!(e.urls, wanted.urls);
     assert_eq!(e.notes, wanted.notes);
     assert_eq!(e.tags, wanted.tags);
-    assert_eq!(e.access, AccessPolicy::Allow);
+    assert_eq!(e.access, AccessPolicy::Allow.into());
     assert!(
         e.created_at > 1_600_000_000,
         "created_at is not epoch seconds"

@@ -91,12 +91,12 @@ To limit misuse, agents can create at most 20 entries a minute and 200 an hour, 
 | Tool | Approval |
 |---|---|
 | `vault_status`, `search_entries`, `get_entry` | None. Passwords and notes are never returned. |
-| `get_password`, `copy_password` | Follows the entry's setting |
-| `run_with_secret` | Always asks |
-| `create_entry` | None. New entries are always "Ask every time". |
-| `update_entry`, `delete_entry` | Always asks |
+| `get_password`, `copy_password`, `run_with_secret`, `update_entry`, `delete_entry` | Asks, unless the entry allows that tool |
+| `create_entry` | None. New entries ask for everything. |
 
-Each entry is set to **Ask every time** (the default) or **Allow without asking**. Only the desktop app can change this.
+Each entry has its own **Ask** (the default) or **Allow** setting for each of those five tools. Only the desktop app can change them. An update that would put the password in a readable field asks even when updates are allowed.
+
+Entries that were set to "Allow without asking" by an earlier version allow `get_password` and `copy_password` only. Once Loki saves a vault with per-tool settings, earlier versions cannot open it.
 
 ![An approval prompt](assets/screenshot-prompt.png)
 
@@ -113,7 +113,7 @@ Ask your agent to decrypt a PDF with a password stored in Loki. It calls `run_wi
 }
 ```
 
-You see the exact program and arguments and approve them. Loki sends the password to the program's standard input, and the agent gets the exit code and output. `qpdf` is not included.
+Unless the entry allows `run_with_secret`, you see the exact program and arguments and approve them. Loki sends the password to the program's standard input, and the agent gets the exit code and output. `qpdf` is not included.
 
 - Only programs that read a password from standard input work. Scripts are refused; on Windows only `.exe` files run.
 - Network and device paths are refused.
@@ -143,7 +143,7 @@ Loki cannot tell whether a sign-in succeeded, so check the password was right be
 
 ## Resource saver
 
-Minimise the window, or choose **Hide to tray**. The window and its graphics resources are destroyed while the vault stays available. Auto-lock still applies, and entries set to "Allow" are answered without a window. Closing the window instead locks the vault and quits.
+Minimise the window, or choose **Hide to tray**. The window and its graphics resources are destroyed while the vault stays available. Auto-lock still applies, and tools an entry allows are answered without a window. Closing the window instead locks the vault and quits.
 
 Measured on one Windows 11 machine with an NVIDIA GTX 1050, release build:
 
@@ -173,9 +173,9 @@ Everything except the file header is encrypted, including titles, usernames, URL
 - **Malware running as you.** This includes anything that can read the browser pairing token from your browser profile, which allows autofill requests without a prompt.
 - **What an agent receives.** A password returned over MCP enters the AI's context and may reach its provider.
 - **A stolen pairing token can change logins.** Saving from the browser needs no approval in the app, so whoever holds the token can add entries or replace passwords, up to 20 a minute and 200 an hour.
-- **"Allow without asking" entries.** Any program under your account can read them while the vault is unlocked. Client names in prompts are self-reported and cannot be verified.
+- **Tools an entry allows.** Any program under your account can use them on that entry while the vault is unlocked. Allowing `run_with_secret` is as good as allowing the password to be read, and allowing `update_entry` lets a program add a web address that autofill will then offer the login on. Client names in prompts are self-reported and cannot be verified.
 - **Copying for an agent that has a shell** is the same as showing it, because it can read the clipboard.
-- **The commands you approve.** A program can send the password elsewhere, or disguise it in its output (for example with base64). Each approved run also reveals whether output was withheld and the exit code. Interpreters such as `python script.py`, or libraries placed in the working folder, can capture the password.
+- **The commands you approve or allow.** A program can send the password elsewhere, or disguise it in its output (for example with base64). Each run also reveals whether output was withheld and the exit code. Interpreters such as `python script.py`, or libraries placed in the working folder, can capture the password.
 - **Decrypted files** stay on disk until you delete them.
 - **Memory.** Keys are wiped where possible, but some copies of secrets can remain.
 - **Old copies of the vault**, such as sync history, still open with the old master password.

@@ -9,5 +9,8 @@ pub mod policy;
 pub mod protocol;
 pub mod vault;
 
-pub use model::{AccessPolicy, Entry, EntryDraft, EntrySummary, PairedBrowser, Secret, Settings};
+pub use model::{
+    AccessPolicy, Entry, EntryDraft, EntrySummary, PairedBrowser, Permissions, Secret, Settings,
+    Tool,
+};
 pub use vault::{KdfParams, Vault, VaultError};

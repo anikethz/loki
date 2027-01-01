@@ -131,7 +131,7 @@ fn a_socket_client_cannot_change_settings_or_access() {
             }
         }
         assert_eq!(app.snapshot(), before);
-        assert_eq!(app.entry(app.ask).unwrap().access, AccessPolicy::Ask);
+        assert_eq!(app.entry(app.ask).unwrap().access, AccessPolicy::Ask.into());
         assert!(
             app.session.pairing_window_remaining().is_none(),
             "a socket message opened the pairing window"

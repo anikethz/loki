@@ -1,6 +1,6 @@
 //! Small pieces shared by the screens.
 
-use loki_core::AccessPolicy;
+use loki_core::Permissions;
 use zeroize::Zeroizing;
 
 use super::app::mark_secret_focus;
@@ -29,9 +29,10 @@ pub fn password_field(
     response
 }
 
-/// Marks entries that AI clients may read without asking.
-pub fn allow_badge(ui: &mut egui::Ui, access: AccessPolicy) {
-    if access != AccessPolicy::Allow {
+/// Marks entries that AI clients may act on without asking.
+pub fn allow_badge(ui: &mut egui::Ui, access: Permissions) {
+    let allowed: Vec<&str> = access.allowed().map(|tool| tool.name()).collect();
+    if allowed.is_empty() {
         return;
     }
     let orange = egui::Color32::from_rgb(214, 126, 0);
@@ -47,7 +48,10 @@ pub fn allow_badge(ui: &mut egui::Ui, access: AccessPolicy) {
             );
         })
         .response
-        .on_hover_text("AI clients can read this password without asking");
+        .on_hover_text(format!(
+            "AI clients can use without asking: {}",
+            allowed.join(", ")
+        ));
 }
 
 /// "just now", "5 min ago" and so on; needs no time zone.

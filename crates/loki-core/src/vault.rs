@@ -693,7 +693,7 @@ mod tests {
             urls: vec!["https://example.com".into()],
             notes: "private-notes".into(),
             tags: vec!["work".into()],
-            access: AccessPolicy::Ask,
+            access: AccessPolicy::Ask.into(),
         }
     }
 
@@ -715,7 +715,7 @@ mod tests {
         let (dir, path, mut vault) = setup();
         let mut first = draft("Example");
         first.notes = "line one\nline \"two\" \u{1F511}".into();
-        first.access = AccessPolicy::Allow;
+        first.access = AccessPolicy::Allow.into();
         let id = vault.add(first).unwrap();
         let settings = Settings {
             auto_lock_minutes: 42,
@@ -733,7 +733,7 @@ mod tests {
         assert_eq!(entry.notes, "line one\nline \"two\" \u{1F511}");
         assert_eq!(entry.urls, ["https://example.com"]);
         assert_eq!(entry.tags, ["work"]);
-        assert_eq!(entry.access, AccessPolicy::Allow);
+        assert_eq!(entry.access, AccessPolicy::Allow.into());
         assert_eq!(entry.created_at, entry.updated_at);
         assert!(entry.created_at > 0);
         assert_eq!(vault.settings().auto_lock_minutes, 42);

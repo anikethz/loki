@@ -35,7 +35,7 @@ All agents work in one folder at the same time.
 ## Security rules
 
 - Only the UI calls `Session::resolve`, `create` and `unlock`. No socket message
-  may reach them or change settings or an entry's access setting.
+  may reach them or change settings or an entry's permissions.
 - Passwords travel as `Secret`. Never log them, never put them in an error
   message, never format a request or response that holds one.
 - Release builds contain no auto-approve switch or test backdoor. Tests drive
@@ -82,6 +82,9 @@ Messages are the JSON of `Request` and `Response` in
 | `{"type":"browser_fill","token":"...","id":"...","url":"https://..."}` | `{"type":"fill","username":"...","password":"..."}` |
 | `{"type":"browser_check","token":"...","url":"https://...","username":"...","password":"..."}` | `{"type":"save_state","save":true,"existing":[...]}` |
 | `{"type":"browser_save",...same,"update":"<id, or omitted>"}` | `{"type":"ok"}` |
+
+`access` holds `"ask"` or `"allow"` for each of `get_password`, `copy_password`,
+`run_with_secret`, `update_entry` and `delete_entry`.
 
 Errors are `{"type":"error","code":"...","message":"..."}`, with code `locked`,
 `denied`, `timed_out`, `not_found`, `not_paired`, `invalid`, `changed_on_disk`
