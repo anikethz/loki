@@ -152,7 +152,7 @@ fn draft(
         urls: vec![url.into()],
         notes: notes.into(),
         tags: vec!["fixture-tag".into()],
-        access,
+        access: access.into(),
     }
 }
 

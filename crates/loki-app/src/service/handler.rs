@@ -12,10 +12,10 @@ use std::{
 };
 
 use loki_core::{
-    AccessPolicy, Entry, EntryDraft, PairedBrowser, Secret, Vault, VaultError,
+    Entry, EntryDraft, PairedBrowser, Permissions, Secret, Tool, Vault, VaultError,
     generator::{self, GeneratorOptions},
     matching,
-    policy::{SecretUse, needs_approval},
+    policy::needs_approval,
     protocol::{ClientKind, CreateFields, ErrorCode, Request, Response, UpdateFields},
 };
 use sha2::{Digest, Sha256};
@@ -347,15 +347,12 @@ impl Handler {
         &self,
         client: &Client,
         entry: &Entry,
-        usage: SecretUse,
+        tool: Tool,
+        action: ApprovalAction,
     ) -> Result<Secret, Failure> {
-        if !needs_approval(usage, entry.access) {
+        if !needs_approval(tool, entry.access) {
             return Ok(entry.password.clone());
         }
-        let action = match usage {
-            SecretUse::Copy => ApprovalAction::CopyPassword,
-            _ => ApprovalAction::RevealPassword,
-        };
         self.approve(client, Some(entry), action)?;
         self.if_unchanged(entry, |_, current| Ok(current.password.clone()))
     }
@@ -401,14 +398,16 @@ impl Handler {
                 *activity = "get password".into();
                 let entry = self.entry(id)?;
                 *activity = format!("get password for {}", visible(&entry.title));
-                let password = self.password_for(client, &entry, SecretUse::Reveal)?;
+                let action = ApprovalAction::RevealPassword;
+                let password = self.password_for(client, &entry, Tool::GetPassword, action)?;
                 Ok(Response::Password { password })
             }
             Request::CopyPassword { id } => {
                 *activity = "copy password".into();
                 let entry = self.entry(id)?;
                 *activity = format!("copy password for {}", visible(&entry.title));
-                let password = self.password_for(client, &entry, SecretUse::Copy)?;
+                let action = ApprovalAction::CopyPassword;
+                let password = self.password_for(client, &entry, Tool::CopyPassword, action)?;
                 client.still_waiting()?;
                 (self.copy)(&password)
                     .map_err(|e| failure(ErrorCode::Internal, format!("could not copy: {e}")))?;
@@ -430,8 +429,8 @@ impl Handler {
                     command.program.display(),
                     visible(&entry.title)
                 );
-                self.approve(client, Some(&entry), command.approval())?;
-                let password = self.if_unchanged(&entry, |_, e| Ok(e.password.clone()))?;
+                let action = command.approval();
+                let password = self.password_for(client, &entry, Tool::RunWithSecret, action)?;
                 client.still_waiting()?;
                 let output = command
                     .execute(&password, run::LIMITS)
@@ -453,7 +452,9 @@ impl Handler {
                 *activity = "delete entry".into();
                 let entry = self.entry(id)?;
                 *activity = format!("delete entry {}", visible(&entry.title));
-                self.approve(client, Some(&entry), ApprovalAction::DeleteEntry)?;
+                if needs_approval(Tool::DeleteEntry, entry.access) {
+                    self.approve(client, Some(&entry), ApprovalAction::DeleteEntry)?;
+                }
                 self.if_unchanged(&entry, |v, _| {
                     client.still_waiting()?;
                     v.delete(id).map_err(vault_failure)
@@ -595,7 +596,7 @@ impl Handler {
                     urls: vec![found.origin],
                     notes: String::new(),
                     tags: Vec::new(),
-                    access: AccessPolicy::Ask,
+                    access: Permissions::default(),
                 };
                 let size = draft_bytes(&draft);
                 self.vault(|v| {
@@ -669,7 +670,7 @@ impl Handler {
             urls: fields.urls,
             notes: fields.notes,
             tags: fields.tags,
-            access: AccessPolicy::Ask,
+            access: Permissions::default(),
         };
         let size = draft_bytes(&draft);
         let id = self.vault(|v| {
@@ -785,7 +786,8 @@ impl Handler {
         }
         // Refusing at once would tell a client, without asking anyone, whether
         // its guess at the current password was right. So the user is asked,
-        // and the answer is the same as a refusal by the user.
+        // even if updates are allowed, and the answer is the same as a refusal
+        // by the user.
         let holds_current = shown.iter().any(|t| holds(t, &entry.password));
 
         let draft = EntryDraft {
@@ -800,16 +802,18 @@ impl Handler {
         // Refused before the user is asked, and again when saving.
         let (before, after) = (entry_bytes(entry), draft_bytes(&draft));
         self.vault(|v| check_room(v.entries(), before, after))??;
-        let changes = if holds_current {
-            vec![
-                "A new URL, title, username or tag contains this entry's password. \
-                 Loki will change nothing, whatever you answer."
-                    .to_owned(),
-            ]
-        } else {
-            describe_changes(entry, &draft, password_note)
-        };
-        self.approve(client, Some(entry), ApprovalAction::UpdateEntry { changes })?;
+        if holds_current || needs_approval(Tool::UpdateEntry, entry.access) {
+            let changes = if holds_current {
+                vec![
+                    "A new URL, title, username or tag contains this entry's password. \
+                     Loki will change nothing, whatever you answer."
+                        .to_owned(),
+                ]
+            } else {
+                describe_changes(entry, &draft, password_note)
+            };
+            self.approve(client, Some(entry), ApprovalAction::UpdateEntry { changes })?;
+        }
         if holds_current {
             return Err(Failure {
                 label: Some("refused"),

@@ -1,7 +1,7 @@
 //! Adding and changing an entry, with the password generator.
 
 use loki_core::{
-    AccessPolicy, EntryDraft, Secret, generator,
+    AccessPolicy, EntryDraft, Permissions, Secret, Tool, generator,
     generator::{GeneratorOptions, MAX_LENGTH, MIN_LENGTH},
 };
 use uuid::Uuid;
@@ -25,7 +25,7 @@ pub struct Editor {
     urls: String,
     tags: String,
     notes: Zeroizing<String>,
-    access: AccessPolicy,
+    access: Permissions,
     reveal: bool,
     show_generator: bool,
     confirm_delete: bool,
@@ -76,6 +76,68 @@ fn generator_controls(ui: &mut egui::Ui, options: &mut GeneratorOptions) {
         ui.checkbox(&mut options.digits, "0-9");
         ui.checkbox(&mut options.symbols, "Symbols");
     });
+}
+
+fn tool_label(tool: Tool) -> &'static str {
+    match tool {
+        Tool::GetPassword => "Read the password",
+        Tool::CopyPassword => "Copy the password",
+        Tool::RunWithSecret => "Run a program with it",
+        Tool::UpdateEntry => "Change this entry",
+        Tool::DeleteEntry => "Delete this entry",
+    }
+}
+
+/// What allowing `tool` lets any program under the user's account do.
+fn risk(tool: Tool) -> &'static str {
+    match tool {
+        Tool::GetPassword => "read this password",
+        Tool::CopyPassword => "put this password on the clipboard and read it there",
+        Tool::RunWithSecret => "run any program with this password, and so obtain it",
+        Tool::UpdateEntry => {
+            "change this password, or add a web address for autofill to offer it on"
+        }
+        Tool::DeleteEntry => "delete this entry",
+    }
+}
+
+fn permission_controls(ui: &mut egui::Ui, permissions: &mut Permissions) {
+    ui.label("When an AI client wants to");
+    egui::Grid::new("permissions")
+        .num_columns(3)
+        .show(ui, |ui| {
+            for tool in Tool::ALL {
+                ui.label(tool_label(tool)).on_hover_text(tool.name());
+                let mut policy = permissions.get(tool);
+                ui.radio_value(&mut policy, AccessPolicy::Ask, "Ask");
+                ui.radio_value(&mut policy, AccessPolicy::Allow, "Allow");
+                permissions.set(tool, policy);
+                ui.end_row();
+            }
+        });
+    ui.horizontal(|ui| {
+        for (text, policy) in [
+            ("Ask for all", AccessPolicy::Ask),
+            ("Allow all", AccessPolicy::Allow),
+        ] {
+            if ui.small_button(text).clicked() {
+                for tool in Tool::ALL {
+                    permissions.set(tool, policy);
+                }
+            }
+        }
+    });
+    if permissions.allowed().next().is_some() {
+        let mut warning =
+            "While the vault is unlocked, any program running under your account can, \
+             without asking you:"
+                .to_owned();
+        for tool in permissions.allowed() {
+            warning.push_str("\n\u{2022} ");
+            warning.push_str(risk(tool));
+        }
+        ui.colored_label(ui.visuals().warn_fg_color, warning);
+    }
 }
 
 impl App {
@@ -215,20 +277,7 @@ impl App {
                 }
 
                 ui.add_space(8.0);
-                ui.label("When an AI client asks for this password");
-                ui.radio_value(&mut editor.access, AccessPolicy::Ask, "Ask every time");
-                ui.radio_value(
-                    &mut editor.access,
-                    AccessPolicy::Allow,
-                    "Allow without asking",
-                );
-                if editor.access == AccessPolicy::Allow {
-                    ui.colored_label(
-                        ui.visuals().warn_fg_color,
-                        "Any program running under your account can then read this password \
-                         while the vault is unlocked.",
-                    );
-                }
+                permission_controls(ui, &mut editor.access);
                 // Other programs can write these fields, so show what is really in them.
                 let odd = [&editor.title, &editor.username, &editor.urls]
                     .iter()

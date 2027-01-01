@@ -82,7 +82,7 @@ impl Runner {
                 v.add(EntryDraft {
                     title: "Special".into(),
                     password: Secret::new(password),
-                    access: AccessPolicy::Ask,
+                    access: AccessPolicy::Ask.into(),
                     ..EntryDraft::default()
                 })
                 .unwrap()

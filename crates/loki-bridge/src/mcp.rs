@@ -261,7 +261,7 @@ impl Loki {
 
     #[tool(
         description = "Return an entry's password. It enters your context. The user is asked \
-                       first unless the entry allows access. Prefer copy_password or \
+                       first unless the entry allows get_password. Prefer copy_password or \
                        run_with_secret when you do not need to see it."
     )]
     async fn get_password(
@@ -275,7 +275,8 @@ impl Loki {
 
     #[tool(
         description = "Copy an entry's password to the user's clipboard without showing it to \
-                       you. The clipboard clears after 30 seconds."
+                       you. The clipboard clears after 30 seconds. The user is asked first \
+                       unless the entry allows copy_password."
     )]
     async fn copy_password(
         &self,
@@ -294,7 +295,8 @@ impl Loki {
     #[tool(
         description = "Run a program that reads a password from standard input, without showing \
                        you the password, for example qpdf --password-file=- --decrypt in.pdf \
-                       out.pdf. The user is always asked. The entry's password and a newline \
+                       out.pdf. The user is asked first unless the entry allows \
+                       run_with_secret. The entry's password and a newline \
                        are written to standard input. No shell is used. Returns the exit code \
                        and up to 64 KB of output, or no output at all if the password was \
                        in it; the program is stopped after 60 seconds."
@@ -320,7 +322,7 @@ impl Loki {
 
     #[tool(
         description = "Add an entry. Give exactly one of password and generate. New entries \
-                       always ask the user before their password is used."
+                       ask the user before any use."
     )]
     async fn create_entry(
         &self,
@@ -339,7 +341,10 @@ impl Loki {
         ask(&context, request, json!({})).await
     }
 
-    #[tool(description = "Change an entry. The user is always asked and sees each change.")]
+    #[tool(
+        description = "Change an entry. The user is asked first, and sees each change, unless \
+                       the entry allows update_entry."
+    )]
     async fn update_entry(
         &self,
         Parameters(p): Parameters<UpdateParams>,
@@ -358,7 +363,10 @@ impl Loki {
         ask(&context, request, json!({"updated": true})).await
     }
 
-    #[tool(description = "Delete an entry. The user is always asked.")]
+    #[tool(
+        description = "Delete an entry. The user is asked first unless the entry allows \
+                       delete_entry."
+    )]
     async fn delete_entry(
         &self,
         Parameters(IdParams { id }): Parameters<IdParams>,

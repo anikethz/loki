@@ -9,7 +9,7 @@ use std::{thread, time::Duration, time::Instant};
 
 use common::{app::*, mcp::*};
 use loki_app::session::ApprovalAction;
-use loki_core::{AccessPolicy, protocol::ClientKind};
+use loki_core::{AccessPolicy, Permissions, protocol::ClientKind};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
@@ -313,7 +313,7 @@ fn create_entry_is_silent_and_always_ask() {
             generated.0
         );
         for e in [g, find("Given")] {
-            assert_eq!(e.access, AccessPolicy::Ask);
+            assert_eq!(e.access, Permissions::from(AccessPolicy::Ask));
         }
         assert_eq!(find("Given").password.expose(), "givenPW123456");
         mcp.tool("get_password", json!({"id": g.id}))
@@ -367,12 +367,15 @@ fn the_access_setting_cannot_be_changed_over_mcp() {
                 }
             }
         }
-        assert_eq!(app.entry(app.ask).unwrap().access, AccessPolicy::Ask);
+        assert_eq!(
+            app.entry(app.ask).unwrap().access,
+            Permissions::from(AccessPolicy::Ask)
+        );
         for entry in app.entries() {
             if entry.id != app.allow {
                 assert_eq!(
                     entry.access,
-                    AccessPolicy::Ask,
+                    Permissions::from(AccessPolicy::Ask),
                     "{} became Allow",
                     entry.title
                 );
@@ -448,7 +451,7 @@ fn approved_update_and_delete_are_applied() {
         assert_eq!(e.username, "allow-user");
         assert_eq!(
             e.access,
-            AccessPolicy::Allow,
+            Permissions::from(AccessPolicy::Allow),
             "an update reset the access setting"
         );
 

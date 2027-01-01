@@ -14,7 +14,7 @@ use std::{
 
 use interprocess::local_socket::{Name, Stream, prelude::*};
 use loki_core::{
-    AccessPolicy, EntryDraft, KdfParams, Secret, Vault,
+    AccessPolicy, EntryDraft, KdfParams, Permissions, Secret, Tool, Vault,
     protocol::{
         ClientKind, CreateFields, ErrorCode, Request, Response, UpdateFields, read_message,
         write_message,
@@ -83,7 +83,7 @@ impl Fixture {
             urls: vec!["https://example.com/login".into()],
             notes: "private note".into(),
             tags: Vec::new(),
-            access,
+            access: access.into(),
         };
         self.session
             .with_vault(|v| v.add(draft).unwrap())
@@ -262,7 +262,7 @@ fn updates_list_their_changes_and_never_a_password() {
         .unwrap();
     assert_eq!(entry.password.expose(), "brand-new-Password-1");
     // The access setting is kept.
-    assert_eq!(entry.access, AccessPolicy::Allow);
+    assert_eq!(entry.access, AccessPolicy::Allow.into());
 
     // Text that could disguise a later prompt is refused.
     let disguised = CreateFields {
@@ -320,7 +320,7 @@ fn created_entries_ask() {
         .session
         .with_vault(|v| v.get(id).map(|e| e.access))
         .flatten();
-    assert_eq!(access, Some(AccessPolicy::Ask));
+    assert_eq!(access, Some(Permissions::default()));
     let both = CreateFields {
         title: "Both".into(),
         password: Some(Secret::new("x")),
@@ -982,7 +982,7 @@ fn checking_writes_nothing_and_saving_raises_no_prompt() {
     assert_eq!(all.len(), 1);
     assert_eq!(all[0].title, "example.com");
     assert_eq!(all[0].urls, ["https://example.com"]);
-    assert_eq!(all[0].access, AccessPolicy::Ask);
+    assert_eq!(all[0].access, Permissions::default());
 
     assert!(!check(&fixture, &token, "ada", "typed-pw-1").0);
     assert!(matches!(
@@ -1020,7 +1020,7 @@ fn a_password_is_replaced_only_in_an_entry_for_that_login() {
     assert_eq!(all[0].password.expose(), "new-pw-2");
     assert_eq!(all[0].title, "Site");
     assert_eq!(all[0].notes, "private note");
-    assert_eq!(all[0].access, AccessPolicy::Allow);
+    assert_eq!(all[0].access, AccessPolicy::Allow.into());
 }
 
 #[test]
@@ -1049,4 +1049,85 @@ fn saving_needs_pairing_an_unlocked_vault_and_stays_within_limits() {
     let locked = save(&fixture, &token, "ada", "typed-pw-1", None);
     assert_eq!(code(&locked), ErrorCode::Locked);
     assert!(!fixture.events.lock().unwrap().contains(&UiEvent::Show));
+}
+
+impl Fixture {
+    /// An entry that asks for everything except `tool`.
+    fn add_allowing(&self, tool: Tool) -> Uuid {
+        let id = self.add("Site", AccessPolicy::Ask);
+        self.session.with_vault(|v| {
+            let e = v.get(id).unwrap();
+            let mut access = Permissions::default();
+            access.set(tool, AccessPolicy::Allow);
+            let draft = EntryDraft {
+                title: e.title.clone(),
+                username: e.username.clone(),
+                password: e.password.clone(),
+                urls: e.urls.clone(),
+                notes: e.notes.clone(),
+                tags: e.tags.clone(),
+                access,
+            };
+            v.update(id, draft).unwrap();
+        });
+        id
+    }
+}
+
+/// A request that uses `tool` on the entry.
+fn using(tool: Tool, id: Uuid) -> Request {
+    match tool {
+        Tool::GetPassword => Request::GetPassword { id },
+        Tool::CopyPassword => Request::CopyPassword { id },
+        Tool::RunWithSecret => Request::RunWithSecret {
+            id,
+            program: if cfg!(windows) { "sort" } else { "cat" }.into(),
+            args: Vec::new(),
+            cwd: std::env::temp_dir().to_string_lossy().into_owned(),
+        },
+        Tool::UpdateEntry => Request::UpdateEntry(UpdateFields {
+            id,
+            title: Some("Renamed".into()),
+            username: None,
+            password: None,
+            generate: None,
+            urls: None,
+            notes: None,
+            tags: None,
+        }),
+        Tool::DeleteEntry => Request::DeleteEntry { id },
+    }
+}
+
+#[test]
+fn an_allowed_tool_needs_no_prompt_and_allows_no_other() {
+    for allowed in Tool::ALL {
+        for used in Tool::ALL {
+            let fixture = fixture();
+            let id = fixture.add_allowing(allowed);
+            if used == allowed {
+                // Would block on a prompt and then fail if one were raised.
+                let reply = fixture.mcp(using(used, id));
+                assert!(
+                    !matches!(reply, Response::Error { .. }),
+                    "{used:?}: {reply:?}"
+                );
+            } else {
+                let reply = fixture.answered(ClientKind::Mcp, using(used, id), false, |_| {});
+                assert_eq!(code(&reply), ErrorCode::Denied, "{allowed:?} {used:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn an_allowed_update_still_asks_when_it_would_expose_the_password() {
+    let fixture = fixture();
+    let id = fixture.add_allowing(Tool::UpdateEntry);
+    let mut request = using(Tool::UpdateEntry, id);
+    if let Request::UpdateEntry(fields) = &mut request {
+        fields.title = Some(PASSWORD.into());
+    }
+    let reply = fixture.answered(ClientKind::Mcp, request, true, |_| {});
+    assert_eq!(code(&reply), ErrorCode::Denied);
 }
