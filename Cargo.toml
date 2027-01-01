@@ -1,0 +1,26 @@
+[workspace]
+resolver = "3"
+members = ["crates/loki-core", "crates/loki-app", "crates/loki-bridge"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+publish = false
+license = "MIT"
+description = "Agent-native password manager for Windows, Linux and macOS"
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true
+opt-level = "s"
+
+# Keep the cryptography fast in every build.
+[profile.release.package.argon2]
+opt-level = 3
+[profile.release.package.chacha20poly1305]
+opt-level = 3
+[profile.dev.package.argon2]
+opt-level = 3
+[profile.dev.package.chacha20poly1305]
+opt-level = 3

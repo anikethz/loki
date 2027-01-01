@@ -1,0 +1,58 @@
+[package]
+name = "loki-app"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+description.workspace = true
+
+[lib]
+name = "loki_app"
+path = "src/lib.rs"
+
+[[bin]]
+name = "loki"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1.0.105"
+arboard = "3.7.0"
+egui = { version = "0.38.1", features = ["default_fonts"] }
+egui-winit = "0.38.1"
+egui_glow = "0.38.1"
+getrandom = "0.4.4"
+glow = "0.17"
+glutin = "0.32.3"
+glutin-winit = "0.5.0"
+image = { version = "0.25", default-features = false, features = ["png"] }
+interprocess = "2.4.11"
+loki-core = { version = "0.1.0", path = "../loki-core" }
+raw-window-handle = "0.6.2"
+serde = "1.0.230"
+serde_json = "1.0.158"
+sha2 = "0.11.3"
+subtle = "2.6.1"
+thiserror = "2.0.28"
+url = "2.5"
+uuid = "1.30.1"
+winit = "0.30.13"
+zeroize = "1.9.2"
+
+[target.'cfg(any(windows, target_os = "macos"))'.dependencies]
+tray-icon = "0.29.0"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+ksni = { version = "0.4.0", features = ["blocking"] }
+
+[target."cfg(windows)".dependencies]
+widestring = "1"
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_System_JobObjects", "Win32_System_LibraryLoader", "Win32_System_Pipes", "Win32_System_Registry", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging"] }
+
+[target."cfg(unix)".dependencies]
+libc = "0.2"
+
+[dev-dependencies]
+tempfile = "3.27.0"
+
+[build-dependencies]
+winresource = "0.1.34"
