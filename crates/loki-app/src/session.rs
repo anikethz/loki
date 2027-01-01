@@ -14,7 +14,6 @@ use std::{
 
 use loki_core::{EntrySummary, Secret, Vault, VaultError, protocol::ClientKind};
 use subtle::ConstantTimeEq;
-use uuid::Uuid;
 
 pub const APPROVAL_TIMEOUT: Duration = Duration::from_secs(60);
 /// How long a pairing code shown by [`Session::open_pairing_window`] works.
@@ -58,31 +57,6 @@ pub enum ApprovalAction {
     },
     DeleteEntry,
     PairBrowser,
-    /// Offers to keep a login typed in the browser. Answered with
-    /// [`Session::resolve_save`].
-    SaveLogin {
-        /// The origin of the page.
-        url: String,
-        host: String,
-        username: String,
-        /// Entries for this site and username, any of which could be updated.
-        existing: Vec<EntrySummary>,
-    },
-}
-
-impl ApprovalAction {
-    /// Save prompts are raised by the user's own sign-ins, not by a client
-    /// asking for something, so they stay out of the refusal limit.
-    fn is_save(&self) -> bool {
-        matches!(self, Self::SaveLogin { .. })
-    }
-}
-
-/// What the user chose at a save prompt.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SaveChoice {
-    New,
-    Update(Uuid),
 }
 
 #[derive(Clone, Debug)]
@@ -129,8 +103,6 @@ struct State {
     active_at_wall: SystemTime,
     pending: VecDeque<PendingApproval>,
     decisions: HashMap<u64, Outcome>,
-    /// What was chosen at approved save prompts.
-    choices: HashMap<u64, SaveChoice>,
     next_id: u64,
     activity: VecDeque<Activity>,
     refusals: VecDeque<Instant>,
@@ -206,7 +178,6 @@ impl Session {
                 active_at_wall: SystemTime::now(),
                 pending: VecDeque::new(),
                 decisions: HashMap::new(),
-                choices: HashMap::new(),
                 next_id: 1,
                 activity: VecDeque::new(),
                 refusals: VecDeque::new(),
@@ -413,44 +384,13 @@ impl Session {
         request: ApprovalRequest,
         client_waiting: &dyn Fn() -> bool,
     ) -> Outcome {
-        self.prompt(request, client_waiting).1
-    }
-
-    /// Asks whether to save a login, like [`Session::request_approval_while`].
-    /// Only one such prompt waits at a time.
-    pub fn request_save(
-        &self,
-        request: ApprovalRequest,
-        client_waiting: &dyn Fn() -> bool,
-    ) -> Result<SaveChoice, Outcome> {
-        let (id, outcome) = self.prompt(request, client_waiting);
-        let choice = id.and_then(|id| relock(&self.state).choices.remove(&id));
-        match (outcome, choice) {
-            (Outcome::Approved, Some(choice)) => Ok(choice),
-            (Outcome::Approved, None) => Err(Outcome::Denied),
-            (outcome, _) => Err(outcome),
-        }
-    }
-
-    /// Returns the prompt's number, if one was raised, and how it ended.
-    fn prompt(
-        &self,
-        request: ApprovalRequest,
-        client_waiting: &dyn Fn() -> bool,
-    ) -> (Option<u64>, Outcome) {
-        let save = request.action.is_save();
         let (id, expires_at) = {
             let mut state = self.state();
             if state.vault.is_none() {
-                return (None, Outcome::Locked);
+                return Outcome::Locked;
             }
-            let refused = if save {
-                state.pending.iter().any(|p| p.request.action.is_save())
-            } else {
-                state.flooded()
-            };
-            if state.pending.len() >= MAX_PENDING || refused {
-                return (None, Outcome::Denied);
+            if state.pending.len() >= MAX_PENDING || state.flooded() {
+                return Outcome::Denied;
             }
             let id = state.next_id;
             state.next_id += 1;
@@ -470,10 +410,7 @@ impl Session {
             let decided = state.decisions.remove(&id);
             if !waiting {
                 state.pending.retain(|p| p.id != id);
-                state.choices.remove(&id);
-                if !save {
-                    state.refused();
-                }
+                state.refused();
                 break Outcome::Cancelled;
             }
             if let Some(outcome) = decided {
@@ -482,9 +419,7 @@ impl Session {
             let remaining = expires_at.saturating_duration_since(Instant::now());
             if remaining.is_zero() {
                 state.pending.retain(|p| p.id != id);
-                if !save {
-                    state.refused();
-                }
+                state.refused();
                 break Outcome::TimedOut;
             }
             drop(
@@ -494,7 +429,7 @@ impl Session {
             );
         };
         self.notify(UiEvent::StateChanged);
-        (Some(id), outcome)
+        outcome
     }
 
     /// The oldest prompt still waiting.
@@ -519,42 +454,18 @@ impl Session {
             else {
                 return;
             };
-            let save = state
-                .pending
-                .remove(index)
-                .is_some_and(|p| p.request.action.is_save());
+            state.pending.remove(index);
             let outcome = if approved {
                 state.touch();
-                if !save {
-                    state.refusals.clear();
-                }
+                state.refusals.clear();
                 Outcome::Approved
             } else {
-                if !save {
-                    state.refused();
-                }
+                state.refused();
                 Outcome::Denied
             };
             state.decisions.insert(id, outcome);
         }
         self.announce_change();
-    }
-
-    /// UI only: the user's choice to save at a save prompt. To dismiss one,
-    /// use [`Session::resolve`].
-    pub fn resolve_save(&self, id: u64, choice: SaveChoice) {
-        {
-            let mut state = self.state();
-            let waiting = state
-                .pending
-                .iter()
-                .any(|p| p.id == id && p.expires_at > Instant::now() && p.request.action.is_save());
-            if !waiting {
-                return;
-            }
-            state.choices.insert(id, choice);
-        }
-        self.resolve(id, true);
     }
 
     pub fn record_activity(

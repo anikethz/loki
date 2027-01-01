@@ -27,7 +27,7 @@ use zeroize::Zeroizing;
 use super::run;
 use crate::{
     clipboard,
-    session::{ApprovalAction, ApprovalRequest, Outcome, SaveChoice, Session, UiEvent},
+    session::{ApprovalAction, ApprovalRequest, Outcome, Session, UiEvent},
 };
 
 const MAX_NAME_CHARS: usize = 80;
@@ -499,25 +499,39 @@ impl Handler {
                     password: entry.password.clone(),
                 })
             }
+            Request::BrowserCheck {
+                token,
+                url,
+                username,
+                password,
+            } => {
+                let found = self.login(&token, &url, &username, &password)?;
+                Ok(Response::SaveState {
+                    save: !found.saved,
+                    existing: found.existing.iter().map(Entry::summary).collect(),
+                })
+            }
             Request::BrowserSave {
                 token,
                 url,
                 username,
                 password,
-            } => self.save(client, &token, &url, username, password, activity),
+                update,
+            } => {
+                let found = self.login(&token, &url, &username, &password)?;
+                self.save(client, found, username, password, update, activity)
+            }
         }
     }
 
-    /// Keeps a login typed in the browser, if the user says so.
-    fn save(
+    /// What is saved already for a login typed in the browser.
+    fn login(
         &self,
-        client: &Client,
         token: &Secret,
         url: &str,
-        username: String,
-        password: Secret,
-        activity: &mut String,
-    ) -> Result<Response, Failure> {
+        username: &str,
+        password: &Secret,
+    ) -> Result<TypedLogin, Failure> {
         // Signing in while Loki is locked must not keep raising its window.
         if self.session.is_locked() {
             return Err(failure(ErrorCode::Locked, "Loki is locked"));
@@ -528,63 +542,57 @@ impl Handler {
         if password.is_empty() {
             return Err(failure(ErrorCode::Invalid, "the password is empty"));
         }
-        let urls = vec![origin.clone()];
         check_fields(
             Some(&host),
-            Some(&username),
-            &urls,
+            Some(username),
+            std::slice::from_ref(&origin),
             &[],
             None,
-            Some(&password),
+            Some(password),
         )?;
-        refuse_password_in([&username, &origin, &host].into_iter(), &password)?;
+        let readable = [username.to_owned(), origin.clone(), host.clone()];
+        refuse_password_in(readable.iter(), password)?;
 
-        let (ignored, existing, unchanged_login) = self.vault(|v| {
-            let found: Vec<&Entry> = v
+        self.vault(|v| {
+            let existing: Vec<Entry> = v
                 .entries()
                 .iter()
                 // A change-password form often shows no username.
                 .filter(|e| username.is_empty() || e.username == username)
                 .filter(|e| entry_matches(e, url))
+                .cloned()
                 .collect();
-            (
-                v.settings().never_save_hosts.contains(&host),
-                found.iter().map(|e| (*e).clone()).collect::<Vec<_>>(),
-                found.iter().any(|e| e.password == password),
-            )
-        })?;
-        // Nothing to ask, and nothing worth logging.
-        if ignored || unchanged_login {
+            TypedLogin {
+                saved: existing.iter().any(|e| e.password == *password),
+                origin,
+                host,
+                existing,
+            }
+        })
+    }
+
+    /// Keeps a login the user chose to save in the extension.
+    fn save(
+        &self,
+        client: &Client,
+        found: TypedLogin,
+        username: String,
+        password: Secret,
+        update: Option<Uuid>,
+        activity: &mut String,
+    ) -> Result<Response, Failure> {
+        if found.saved {
             return Ok(Response::Ok);
         }
-        *activity = format!("save login for {host}");
-
-        let request = ApprovalRequest {
-            client: client.kind,
-            client_name: client.name.clone(),
-            entry: None,
-            action: ApprovalAction::SaveLogin {
-                url: origin,
-                host: host.clone(),
-                username: username.clone(),
-                existing: existing.iter().map(Entry::summary).collect(),
-            },
-        };
-        let waiting = || {
-            client.prompted.set(true);
-            (client.waiting)()
-        };
-        let choice = self
-            .session
-            .request_save(request, &waiting)
-            .map_err(unapproved)?;
-        match choice {
-            SaveChoice::New => {
+        *activity = format!("save login for {}", found.host);
+        // No prompt is shown here, so the number of changes is limited.
+        match update {
+            None => {
                 let draft = EntryDraft {
-                    title: host,
+                    title: found.host,
                     username,
                     password,
-                    urls,
+                    urls: vec![found.origin],
                     notes: String::new(),
                     tags: Vec::new(),
                     access: AccessPolicy::Ask,
@@ -593,13 +601,20 @@ impl Handler {
                 self.vault(|v| {
                     client.still_waiting()?;
                     check_room(v.entries(), 0, size)?;
+                    self.count_new_entry()?;
                     v.add(draft).map_err(vault_failure)
                 })??;
             }
-            SaveChoice::Update(id) => {
-                let seen = existing.iter().find(|e| e.id == id).ok_or_else(not_found)?;
+            Some(id) => {
+                let seen = found
+                    .existing
+                    .iter()
+                    .find(|e| e.id == id)
+                    .ok_or_else(not_found)?;
+                *activity = format!("update password of {}", visible(&seen.title));
                 self.if_unchanged(seen, |v, current| {
                     client.still_waiting()?;
+                    self.count_new_entry()?;
                     let draft = EntryDraft {
                         title: current.title.clone(),
                         username: current.username.clone(),
@@ -897,10 +912,20 @@ fn allowed(kind: ClientKind, request: &Request) -> bool {
                 | Request::BrowserPair { .. }
                 | Request::BrowserLogins { .. }
                 | Request::BrowserFill { .. }
+                | Request::BrowserCheck { .. }
                 | Request::BrowserSave { .. }
         ),
         ClientKind::App => matches!(request, Request::Status | Request::ShowWindow),
     }
+}
+
+/// A typed login beside what the vault holds for its site.
+struct TypedLogin {
+    origin: String,
+    host: String,
+    /// An entry already has this password.
+    saved: bool,
+    existing: Vec<Entry>,
 }
 
 /// Why a prompt did not end in approval.

@@ -26,17 +26,19 @@ test("manifest has the fixed ID and only the agreed access", () => {
   assert.equal(id, "iiehhgdhbjfkifincifijdofgpinpmke");
   assert.ok(read("../docs/CONTRACTS.md").includes(`"key": "${manifest.key}"`));
   assert.deepEqual(manifest.permissions, ["activeTab", "scripting", "nativeMessaging", "storage"]);
-  assert.equal(manifest.host_permissions, undefined);
-  // Asked for only when the user turns on offering to save.
-  assert.deepEqual(manifest.optional_host_permissions, ["http://*/*", "https://*/*"]);
-  assert.equal(manifest.content_scripts, undefined);
+  // Needed to offer logins at a field and to notice a sign-in.
+  const sites = ["http://*/*", "https://*/*"];
+  assert.deepEqual(manifest.host_permissions, sites);
+  assert.deepEqual(manifest.content_scripts, [
+    { matches: sites, js: ["read.js", "capture.js", "suggest.js"], run_at: "document_idle" },
+  ]);
 });
 
 test("popup.html has every id and button the states use", () => {
   const html = read("popup.html");
   const ids = ["site", "title", "detail", 
     "logins", "notice", "pair", "open-app", "retry", "pair-form", "code", "pair-error", 
-    "save", "offer", "offer-row"];
+    "save"];
   for (const id of ids) assert.ok(html.includes(`id="${id}"`), id);
   for (const state of Object.values(STATES)) {
     for (const button of state.buttons) assert.ok(ids.includes(button), button);
@@ -369,6 +371,7 @@ const submit = async (ui, code) => {
 test("sends only a well-formed code, and lists logins once paired", async () => {
   const asked = [];
   const worker = (message, stored) => {
+    if (message.type === "pending_save") return null;
     if (message.type === "pair_state") return { pending: false, failure: null };
     asked.push(message);
     stored.token = "t1";
@@ -451,7 +454,7 @@ test("the service worker pairs over a port and stores only the token", async () 
 });
 
 /** Loads the service worker against stand-ins and returns what it does. */
-async function worker(answer) {
+async function worker(answer, filled = []) {
   const posted = [];
   const stored = { token: "t0" };
   const session = {};
@@ -467,7 +470,7 @@ async function worker(answer) {
           onDisconnect: { addListener: () => {} },
           postMessage: (request) => {
             posted.push(request);
-            setImmediate(() => reply(answer));
+            setImmediate(() => reply(typeof answer === "function" ? answer(request) : answer));
           },
           disconnect: () => {},
         };
@@ -477,34 +480,78 @@ async function worker(answer) {
       local: {
         get: async () => ({ ...stored }),
         remove: async (key) => delete stored[key],
+        set: async (values) => Object.assign(stored, values),
       },
       session: {
+        remove: async (key) => delete session[key],
         get: async (key) => ({ [key]: session[key] }),
         set: async (values) => Object.assign(session, values),
       },
     },
+    scripting: { executeScript: async (call) => filled.push(call) },
     action: { setBadgeText: async ({ text }) => badges.push(text) },
   };
   await import(`./background.js?run=${++run}`);
   const say = async (message, sender) => {
-    onMessage(message, sender, () => {});
-    await settle();
-    await settle();
+    let answered;
+    onMessage(message, sender, (value) => (answered = value));
+    for (let i = 0; i < 4; i += 1) await settle();
+    return answered;
   };
   return { say, posted, stored, session, badges };
 }
 
 const inPage = { tab: { id: 3 }, frameId: 0, url: "https://example.com/login" };
 
-test("a captured login is sent with the browser's address for the page", async () => {
-  const w = await worker({ type: "ok" });
+const newLogin = { type: "save_state", save: true, existing: [] };
+const answers = (state) => (request) => (request.type === "browser_check" ? state : { type: "ok" });
+const capture = { type: "capture", username: "ada", password: "pw" };
+const popupSender = {};
+
+test("a captured login waits for the popup's answer before anything is saved", async () => {
+  const w = await worker(answers(newLogin));
   await w.say({ type: "capture_username", username: "ada" }, inPage);
-  const message = { type: "capture", username: "", password: "pw", url: "https://evil.example/" };
-  await w.say(message, inPage);
-  assert.deepEqual(w.posted, [
-    { type: "browser_save", token: "t0", url: inPage.url, username: "ada", password: "pw" },
-  ]);
-  assert.ok(!JSON.stringify(w.session).includes("pw"));
+  await w.say({ ...capture, username: "", url: "https://evil.example/" }, inPage);
+  const login = { token: "t0", url: inPage.url, username: "ada", password: "pw" };
+  assert.deepEqual(w.posted, [{ type: "browser_check", ...login }]);
+  assert.deepEqual(w.badges, ["?"]);
+
+  const asked = await w.say({ type: "pending_save" }, popupSender);
+  assert.deepEqual(asked, { host: "example.com", username: "ada", existing: [] });
+  assert.deepEqual(await w.say({ type: "save_answer", choice: "new" }, popupSender), { ok: true });
+  assert.deepEqual(w.posted.at(-1), { type: "browser_save", ...login });
+  assert.equal(w.session.pendingSave, undefined);
+});
+
+test("an update names the entry; not now and never save nothing", async () => {
+  const existing = [{ id: "e1", title: "Site", urls: [] }];
+  const w = await worker(answers({ ...newLogin, existing }));
+  await w.say(capture, inPage);
+  await w.say({ type: "save_answer", choice: "update", id: "e1" }, popupSender);
+  assert.equal(w.posted.at(-1).update, "e1");
+
+  for (const choice of ["no", "never"]) {
+    await w.say(capture, inPage);
+    await w.say({ type: "save_answer", choice }, popupSender);
+    assert.equal(w.posted.at(-1).type, "browser_check");
+    assert.equal(w.session.pendingSave, undefined);
+  }
+  const sent = w.posted.length;
+  await w.say(capture, inPage);
+  assert.equal(w.posted.length, sent, "asked about a site set to never");
+});
+
+test("a saved login is not asked about, and a locked vault keeps the question", async () => {
+  const saved = await worker({ ...newLogin, save: false });
+  await saved.say(capture, inPage);
+  assert.deepEqual(saved.badges, []);
+
+  const locked = await worker({ type: "error", code: "locked" });
+  await locked.say(capture, inPage);
+  assert.equal((await locked.say({ type: "pending_save" }, popupSender)).locked, true);
+  const result = await locked.say({ type: "save_answer", choice: "new" }, popupSender);
+  assert.match(result.detail, /locked/);
+  assert.ok(locked.session.pendingSave);
 });
 
 test("frames and pages cannot pair or save through the worker", async () => {
@@ -512,17 +559,31 @@ test("frames and pages cannot pair or save through the worker", async () => {
   await w.say({ type: "capture", password: "pw" }, { ...inPage, frameId: 2 });
   await w.say({ type: "save", password: "pw", url: inPage.url }, inPage);
   await w.say({ type: "pair", code: "123456" }, inPage);
+  await w.say({ type: "save_answer", choice: "new" }, inPage);
+  assert.equal(await w.say({ type: "pending_save" }, inPage), undefined);
   assert.deepEqual(w.posted, []);
 });
 
-test("a failed save is reported, a dismissed one is not", async () => {
-  const save = { type: "capture", username: "ada", password: "pw" };
-  const dismissed = await worker({ type: "error", code: "denied" });
-  await dismissed.say(save, inPage);
-  assert.deepEqual(dismissed.badges, []);
+test("logins are listed without secrets and filled into the asking document", async () => {
+  const filled = [];
+  const replies = {
+    status: { type: "status", locked: false, vault_exists: true },
+    browser_logins: { type: "entries", entries: [{ id: "e1", title: "T", username: "ada", urls: [] }] },
+    browser_fill: { type: "fill", username: "ada", password: "s3cret" },
+  };
+  const w = await worker((request) => replies[request.type], filled);
+  const sender = { ...inPage, documentId: "doc-9" };
+  const listed = await w.say({ type: "suggest" }, sender);
+  assert.deepEqual(listed, { entries: [{ id: "e1", title: "T", username: "ada" }] });
+  assert.deepEqual(filled, []);
 
-  const locked = await worker({ type: "error", code: "locked" });
-  await locked.say(save, inPage);
-  assert.deepEqual(locked.badges, ["!"]);
-  assert.match(locked.session.saveProblem, /example\.com was not saved\. Loki was locked/);
+  await w.say({ type: "choose", id: "e1" }, sender);
+  assert.deepEqual(filled[0].target, { tabId: 3, documentIds: ["doc-9"] });
+  assert.deepEqual(filled[0].args, ["https://example.com", "ada", "s3cret"]);
+});
+
+test("a locked vault is reported without asking for logins", async () => {
+  const w = await worker({ type: "status", locked: true, vault_exists: true });
+  assert.deepEqual(await w.say({ type: "suggest" }, inPage), { locked: true });
+  assert.deepEqual(w.posted, [{ type: "status" }]);
 });

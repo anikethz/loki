@@ -77,14 +77,24 @@ pub enum Request {
         id: Uuid,
         url: String,
     },
-    /// A login the user typed on `url`. Nothing is saved unless the user
-    /// approves it in the app.
+    /// Whether a login typed on `url` is worth asking the user to save.
+    BrowserCheck {
+        token: Secret,
+        url: String,
+        #[serde(default)]
+        username: String,
+        password: Secret,
+    },
+    /// A login the user chose to save in the extension. The app does not ask.
     BrowserSave {
         token: Secret,
         url: String,
         #[serde(default)]
         username: String,
         password: Secret,
+        /// The entry whose password to replace; `None` adds a new entry.
+        #[serde(default)]
+        update: Option<Uuid>,
     },
 }
 
@@ -153,6 +163,12 @@ pub enum Response {
         id: Uuid,
     },
     RunResult(RunOutput),
+    SaveState {
+        /// False if this login is already saved.
+        save: bool,
+        /// The entries it could replace.
+        existing: Vec<EntrySummary>,
+    },
     Paired {
         token: Secret,
     },

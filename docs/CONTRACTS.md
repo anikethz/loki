@@ -80,13 +80,15 @@ Messages are the JSON of `Request` and `Response` in
 | `{"type":"browser_pair","name":"Chrome","code":"123456"}` | `{"type":"paired","token":"..."}` |
 | `{"type":"browser_logins","token":"...","url":"https://..."}` | `{"type":"entries","entries":[{"id","title","username","urls","tags","access"}]}` |
 | `{"type":"browser_fill","token":"...","id":"...","url":"https://..."}` | `{"type":"fill","username":"...","password":"..."}` |
-| `{"type":"browser_save","token":"...","url":"https://...","username":"...","password":"..."}` | `{"type":"ok"}` |
+| `{"type":"browser_check","token":"...","url":"https://...","username":"...","password":"..."}` | `{"type":"save_state","save":true,"existing":[...]}` |
+| `{"type":"browser_save",...same,"update":"<id, or omitted>"}` | `{"type":"ok"}` |
 
 Errors are `{"type":"error","code":"...","message":"..."}`, with code `locked`,
 `denied`, `timed_out`, `not_found`, `not_paired`, `invalid`, `changed_on_disk`
 or `internal`. `browser_fill` must re-check that the entry matches `url`.
-`browser_save` writes nothing until the user approves the app's prompt. `ok`
-also means there was nothing to ask about.
+`browser_save` is sent only after the user answers the extension's popup; the
+app shows no prompt. It requires the token, limits how many changes it accepts,
+and replaces a password only in an entry for that site and username.
 
 Taking focus from the browser closes the extension popup, so pairing runs in the
 service worker, which stores the token in `chrome.storage.local`. Use a

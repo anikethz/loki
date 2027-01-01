@@ -29,7 +29,7 @@ use super::{
     run::WITHHELD,
     serve,
 };
-use crate::session::{ApprovalAction, ApprovalRequest, SaveChoice, Session, UiEvent};
+use crate::session::{ApprovalAction, ApprovalRequest, Session, UiEvent};
 
 const PASSWORD: &str = "correct-horse-Battery-9";
 static COPIED: Mutex<Vec<String>> = Mutex::new(Vec::new());
@@ -917,46 +917,46 @@ fn a_host_that_spells_the_password_is_refused_or_shown() {
     );
 }
 
-const TOKEN_NAME: &str = "Chrome";
-
 /// Pairs a browser and returns its token.
 fn paired(fixture: &Fixture) -> Secret {
     let code = fixture.open_pairing();
-    let request = Request::BrowserPair {
-        name: TOKEN_NAME.into(),
-        code,
-    };
-    match fixture.answered(ClientKind::Browser, request, true, |_| {}) {
+    match fixture.answered(ClientKind::Browser, pair_request(&code), true, |_| {}) {
         Response::Paired { token } => token,
         other => panic!("not paired: {other:?}"),
     }
 }
 
-fn save_request(token: &Secret, username: &str, password: &str) -> Request {
-    Request::BrowserSave {
+const PAGE: &str = "https://example.com/session?next=1";
+
+fn save(
+    fixture: &Fixture,
+    token: &Secret,
+    username: &str,
+    password: &str,
+    update: Option<Uuid>,
+) -> Response {
+    let request = Request::BrowserSave {
         token: token.clone(),
-        url: "https://example.com/session?next=1".into(),
+        url: PAGE.into(),
         username: username.into(),
         password: Secret::new(password),
-    }
+        update,
+    };
+    fixture.send(ClientKind::Browser, request)
 }
 
-/// Sends a save and answers its prompt with what `choose` returns; `None`
-/// dismisses it.
-fn save_answered(
-    fixture: &Fixture,
-    request: Request,
-    choose: impl FnOnce(&ApprovalRequest) -> Option<SaveChoice>,
-) -> Response {
-    thread::scope(|scope| {
-        let reply = scope.spawn(|| fixture.send(ClientKind::Browser, request));
-        let id = pending(&fixture.session);
-        match choose(&fixture.session.pending_approval().unwrap().request) {
-            Some(choice) => fixture.session.resolve_save(id, choice),
-            None => fixture.session.resolve(id, false),
-        }
-        reply.join().unwrap()
-    })
+/// Whether the app says to ask, and the entries it could update.
+fn check(fixture: &Fixture, token: &Secret, username: &str, password: &str) -> (bool, Vec<Uuid>) {
+    let request = Request::BrowserCheck {
+        token: token.clone(),
+        url: PAGE.into(),
+        username: username.into(),
+        password: Secret::new(password),
+    };
+    match fixture.send(ClientKind::Browser, request) {
+        Response::SaveState { save, existing } => (save, existing.iter().map(|e| e.id).collect()),
+        other => panic!("expected a save state, got {other:?}"),
+    }
 }
 
 fn entries(fixture: &Fixture) -> Vec<loki_core::Entry> {
@@ -967,49 +967,28 @@ fn entries(fixture: &Fixture) -> Vec<loki_core::Entry> {
 }
 
 #[test]
-fn a_new_login_is_saved_only_when_chosen() {
+fn checking_writes_nothing_and_saving_raises_no_prompt() {
     let fixture = fixture();
     let token = paired(&fixture);
-    let dismissed = save_answered(&fixture, save_request(&token, "ada", "typed-pw-1"), |_| {
-        None
-    });
-    assert_eq!(code(&dismissed), ErrorCode::Denied);
+    assert_eq!(check(&fixture, &token, "ada", "typed-pw-1"), (true, vec![]));
     assert!(entries(&fixture).is_empty());
 
-    let saved = save_answered(
-        &fixture,
-        save_request(&token, "ada", "typed-pw-1"),
-        |request| {
-            match &request.action {
-                ApprovalAction::SaveLogin {
-                    url,
-                    host,
-                    username,
-                    existing,
-                } => {
-                    assert_eq!(url, "https://example.com");
-                    assert_eq!((host.as_str(), username.as_str()), ("example.com", "ada"));
-                    assert!(existing.is_empty());
-                }
-                other => panic!("wrong prompt: {other:?}"),
-            }
-            Some(SaveChoice::New)
-        },
-    );
-    assert!(matches!(saved, Response::Ok));
+    assert!(matches!(
+        save(&fixture, &token, "ada", "typed-pw-1", None),
+        Response::Ok
+    ));
+    assert!(fixture.session.pending_approval().is_none());
     let all = entries(&fixture);
     assert_eq!(all.len(), 1);
     assert_eq!(all[0].title, "example.com");
-    assert_eq!(all[0].password.expose(), "typed-pw-1");
     assert_eq!(all[0].urls, ["https://example.com"]);
     assert_eq!(all[0].access, AccessPolicy::Ask);
 
-    // The same login again asks nothing.
-    let again = fixture.send(
-        ClientKind::Browser,
-        save_request(&token, "ada", "typed-pw-1"),
-    );
-    assert!(matches!(again, Response::Ok));
+    assert!(!check(&fixture, &token, "ada", "typed-pw-1").0);
+    assert!(matches!(
+        save(&fixture, &token, "ada", "typed-pw-1", None),
+        Response::Ok
+    ));
     assert_eq!(entries(&fixture).len(), 1);
     assert!(
         fixture
@@ -1021,146 +1000,53 @@ fn a_new_login_is_saved_only_when_chosen() {
 }
 
 #[test]
-fn a_changed_password_updates_or_adds() {
+fn a_password_is_replaced_only_in_an_entry_for_that_login() {
     let fixture = fixture();
     let id = fixture.add("Site", AccessPolicy::Allow);
     let token = paired(&fixture);
-    let updated = save_answered(
-        &fixture,
-        save_request(&token, "sam", "new-pw-2"),
-        |request| {
-            match &request.action {
-                ApprovalAction::SaveLogin { existing, .. } => assert_eq!(existing[0].id, id),
-                other => panic!("wrong prompt: {other:?}"),
-            }
-            Some(SaveChoice::Update(id))
-        },
-    );
-    assert!(matches!(updated, Response::Ok));
+    assert_eq!(check(&fixture, &token, "sam", "new-pw-2"), (true, vec![id]));
+    // A change-password form with no username is offered the site's entries.
+    assert_eq!(check(&fixture, &token, "", "new-pw-2"), (true, vec![id]));
+
+    let stray = save(&fixture, &token, "ada", "new-pw-2", Some(id));
+    assert_eq!(code(&stray), ErrorCode::NotFound);
+
+    assert!(matches!(
+        save(&fixture, &token, "sam", "new-pw-2", Some(id)),
+        Response::Ok
+    ));
     let all = entries(&fixture);
     assert_eq!(all.len(), 1);
     assert_eq!(all[0].password.expose(), "new-pw-2");
-    // Everything else stays.
     assert_eq!(all[0].title, "Site");
     assert_eq!(all[0].notes, "private note");
     assert_eq!(all[0].access, AccessPolicy::Allow);
-
-    let added = save_answered(&fixture, save_request(&token, "sam", "new-pw-3"), |_| {
-        Some(SaveChoice::New)
-    });
-    assert!(matches!(added, Response::Ok));
-    assert_eq!(entries(&fixture).len(), 2);
-
-    // Only an entry that was offered can be updated.
-    let stray = save_answered(&fixture, save_request(&token, "sam", "new-pw-4"), |_| {
-        Some(SaveChoice::Update(Uuid::nil()))
-    });
-    assert_eq!(code(&stray), ErrorCode::NotFound);
 }
 
 #[test]
-fn saving_needs_pairing_a_web_page_and_an_unlocked_vault() {
+fn saving_needs_pairing_an_unlocked_vault_and_stays_within_limits() {
     let fixture = fixture();
-    let stranger = fixture.send(
-        ClientKind::Browser,
-        save_request(&Secret::new("guess"), "ada", "typed-pw-1"),
-    );
+    let stranger = save(&fixture, &Secret::new("guess"), "ada", "typed-pw-1", None);
     assert_eq!(code(&stranger), ErrorCode::NotPaired);
 
     let token = paired(&fixture);
-    let local = Request::BrowserSave {
-        token: token.clone(),
-        url: "file:///c:/page.html".into(),
-        username: "ada".into(),
-        password: Secret::new("typed-pw-1"),
-    };
     assert_eq!(
-        code(&fixture.send(ClientKind::Browser, local)),
+        code(&save(&fixture, &token, "ada", "", None)),
         ErrorCode::Invalid
     );
-    let empty = fixture.send(ClientKind::Browser, save_request(&token, "ada", ""));
-    assert_eq!(code(&empty), ErrorCode::Invalid);
+    for n in 0..20 {
+        let user = format!("user{n}");
+        assert!(matches!(
+            save(&fixture, &token, &user, "typed-pw-1", None),
+            Response::Ok
+        ));
+    }
+    let more = save(&fixture, &token, "more", "typed-pw-1", None);
+    assert_eq!(code(&more), ErrorCode::Denied);
 
     fixture.session.lock();
     fixture.events.lock().unwrap().clear();
-    let locked = fixture.send(
-        ClientKind::Browser,
-        save_request(&token, "ada", "typed-pw-1"),
-    );
+    let locked = save(&fixture, &token, "ada", "typed-pw-1", None);
     assert_eq!(code(&locked), ErrorCode::Locked);
     assert!(!fixture.events.lock().unwrap().contains(&UiEvent::Show));
-}
-
-#[test]
-fn an_ignored_site_raises_no_prompt() {
-    let fixture = fixture();
-    let token = paired(&fixture);
-    fixture
-        .session
-        .with_vault(|v| {
-            let mut settings = v.settings().clone();
-            settings.never_save_hosts.push("example.com".into());
-            v.set_settings(settings).unwrap();
-        })
-        .unwrap();
-    let reply = fixture.send(
-        ClientKind::Browser,
-        save_request(&token, "ada", "typed-pw-1"),
-    );
-    assert!(matches!(reply, Response::Ok));
-    assert!(entries(&fixture).is_empty());
-}
-
-#[test]
-fn save_prompts_come_one_at_a_time_and_do_not_block_agents() {
-    let fixture = fixture();
-    let guarded = fixture.add("Guarded", AccessPolicy::Ask);
-    let token = paired(&fixture);
-
-    thread::scope(|scope| {
-        let first = scope.spawn(|| {
-            fixture.send(
-                ClientKind::Browser,
-                save_request(&token, "ada", "typed-pw-1"),
-            )
-        });
-        let id = pending(&fixture.session);
-        let second = fixture.send(
-            ClientKind::Browser,
-            save_request(&token, "bo", "typed-pw-2"),
-        );
-        assert_eq!(code(&second), ErrorCode::Denied);
-        fixture.session.resolve(id, false);
-        assert_eq!(code(&first.join().unwrap()), ErrorCode::Denied);
-    });
-
-    for _ in 0..12 {
-        let request = save_request(&token, "ada", "typed-pw-1");
-        save_answered(&fixture, request, |_| None);
-    }
-    let allowed = fixture.answered(
-        ClientKind::Mcp,
-        Request::GetPassword { id: guarded },
-        true,
-        |_| {},
-    );
-    assert_eq!(password(allowed), PASSWORD);
-}
-
-#[test]
-fn a_change_without_a_username_offers_the_sites_entries() {
-    let fixture = fixture();
-    let id = fixture.add("Site", AccessPolicy::Ask);
-    let token = paired(&fixture);
-    let same = fixture.send(ClientKind::Browser, save_request(&token, "", PASSWORD));
-    assert!(matches!(same, Response::Ok));
-
-    let updated = save_answered(&fixture, save_request(&token, "", "new-pw-2"), |_| {
-        Some(SaveChoice::Update(id))
-    });
-    assert!(matches!(updated, Response::Ok));
-    let all = entries(&fixture);
-    assert_eq!(all.len(), 1);
-    assert_eq!(all[0].username, "sam");
-    assert_eq!(all[0].password.expose(), "new-pw-2");
 }

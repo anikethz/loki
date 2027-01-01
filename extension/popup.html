@@ -22,17 +22,24 @@
         <button type="submit" id="pair" hidden>Pair this browser</button>
         <p id="pair-error" role="alert" hidden></p>
       </form>
+      <div id="save-form" hidden>
+        <p id="save-user"></p>
+        <label id="save-entry-row">Entry to update <select id="save-entry"></select></label>
+        <div id="save-buttons">
+          <button type="button" id="save-update">Update</button>
+          <button type="button" id="save-new">Save</button>
+          <button type="button" id="save-no">Not now</button>
+          <button type="button" id="save-never">Never for this site</button>
+        </div>
+      </div>
       <ul id="logins" hidden></ul>
       <p id="notice" role="status" hidden></p>
       <div id="actions">
         <button type="button" id="open-app" hidden>Open Loki</button>
         <button type="button" id="retry" hidden>Try again</button>
         <button type="button" id="save" hidden>Save login from this page</button>
+        <button type="button" id="offer-again" hidden>Offer to save here again</button>
       </div>
-      <label id="offer-row" hidden>
-        <input id="offer" type="checkbox" />
-        Offer to save passwords when I sign in
-      </label>
     </main>
   </body>
 </html>

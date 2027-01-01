@@ -40,7 +40,7 @@ impl SettingsState {
     }
 }
 
-pub(super) fn change_settings(
+fn change_settings(
     vault: &mut Vault,
     change: impl FnOnce(&mut loki_core::Settings),
 ) -> Result<(), VaultError> {
@@ -84,13 +84,9 @@ fn install_browser() -> Result<String, String> {
 
 impl App {
     pub(super) fn settings_view(&mut self, ui: &mut egui::Ui) {
-        let Some((minutes, browsers, never_saved)) = self.session.with_vault(|vault| {
+        let Some((minutes, browsers)) = self.session.with_vault(|vault| {
             let settings = vault.settings();
-            (
-                settings.auto_lock_minutes,
-                settings.paired_browsers.clone(),
-                settings.never_save_hosts.clone(),
-            )
+            (settings.auto_lock_minutes, settings.paired_browsers.clone())
         }) else {
             return;
         };
@@ -108,7 +104,6 @@ impl App {
         let mut change = None;
         let mut remove: Option<Uuid> = None;
         let mut install = false;
-        let mut offer_again: Option<String> = None;
         let mut pair = false;
         let installing = self.installing_browser;
 
@@ -184,21 +179,6 @@ impl App {
                             ));
                         });
                     });
-                }
-
-                if !never_saved.is_empty() {
-                    ui.add_space(16.0);
-                    ui.heading("Never offer to save");
-                    for host in &never_saved {
-                        ui.push_id(host, |ui| {
-                            ui.horizontal(|ui| {
-                                if ui.button("Remove").clicked() {
-                                    offer_again = Some(host.clone());
-                                }
-                                ui.label(visible::line(host));
-                            });
-                        });
-                    }
                 }
 
                 ui.add_space(16.0);
@@ -278,14 +258,6 @@ impl App {
             if self.saved(result) {
                 self.say("Browser removed. It must pair again to fill logins.");
             }
-        }
-        if let Some(host) = offer_again {
-            let result = self.session.with_vault(|vault| {
-                change_settings(vault, |settings| {
-                    settings.never_save_hosts.retain(|saved| *saved != host);
-                })
-            });
-            self.saved(result);
         }
         if let Some((current, new)) = change {
             // Re-encrypting takes a while and holds the vault throughout.

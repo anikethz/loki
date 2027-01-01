@@ -250,6 +250,13 @@ async function openPopup() {
       (row.matches('button, a, [role=button]') ? row : row.querySelector('button') ?? leaf).click();
       return true;
     })()`),
+    /** Clicks the visible button labelled exactly `label`. */
+    press: (label) => evaluate(`(() => {
+      const button = [...document.querySelectorAll('button')].find(
+        (b) => b.textContent.trim() === ${JSON.stringify(label)} && b.getClientRects().length);
+      button?.click();
+      return Boolean(button);
+    })()`),
     /** Types the code and submits; false if the form is not showing. */
     pair: (code) => evaluate(`(() => {
       const input = document.querySelector('#code');
@@ -317,19 +324,11 @@ const FILLED = { username: 'autofill-user', password: 'autofillPW-1234', submitt
 let visit = 0;
 const go = (url) => page.goto(`${url}?visit=${++visit}`);
 
-test('the manifest asks for no standing access to sites', () => {
+test('the manifest asks for access to web pages only', () => {
   const manifest = JSON.parse(fs.readFileSync(path.join(extensionDir, 'manifest.json'), 'utf8'));
-  for (const needed of ['activeTab', 'scripting', 'nativeMessaging']) {
-    assert.ok(manifest.permissions.includes(needed), `missing ${needed}`);
-  }
   // `storage` holds the pairing token.
-  for (const permission of manifest.permissions) {
-    assert.ok(['activeTab', 'scripting', 'nativeMessaging', 'storage'].includes(permission), permission);
-  }
-  assert.equal(manifest.host_permissions, undefined);
-  // Only once the user turns on offering to save.
-  assert.deepEqual(manifest.optional_host_permissions, ['http://*/*', 'https://*/*']);
-  assert.equal(manifest.content_scripts, undefined);
+  assert.deepEqual(manifest.permissions, ['activeTab', 'scripting', 'nativeMessaging', 'storage']);
+  assert.deepEqual(manifest.host_permissions, ['http://*/*', 'https://*/*']);
 });
 
 test('pairing is refused without the code the app shows', async () => {
@@ -411,25 +410,63 @@ test('navigating between listing and clicking cannot redirect the password', asy
   assert.deepEqual(await fields(page), EMPTY);
 });
 
-// The permission prompt cannot be clicked from here, so the rest runs a copy of
-// the extension that already has the access the user would grant.
-const saves = () => appLog.join('').match(/save prompt user=\S* existing=\d+/g) ?? [];
+/** The popup that opened by itself, or `null`. */
+const popupTarget = async () => (await targets()).find(
+  (t) => t.type === 'page' && t.url.startsWith(`chrome-extension://${EXTENSION_ID}/`)) ?? null;
 
-async function nextSave(act) {
-  const seen = saves().length;
-  await act();
-  for (let i = 0; i < 100; i += 1) {
-    await sleep(100);
-    if (saves().length > seen) return saves().at(-1);
+async function closePopups() {
+  for (let target = await popupTarget(); target; target = await popupTarget()) {
+    await cdp.send('Target.closeTarget', { targetId: target.targetId }).catch(() => {});
+    await sleep(200);
   }
-  assert.fail(`no save prompt: ${appLog.join('')}`);
 }
 
-async function noSave(act) {
-  const seen = saves().length;
+async function savedLogins() {
+  const seen = appLog.join('').match(/logins \[[^\]]*\]/g)?.length ?? 0;
+  app.stdin.write('list\n');
+  for (let i = 0; i < 50; i += 1) {
+    await sleep(100);
+    const lists = appLog.join('').match(/logins \[[^\]]*\]/g) ?? [];
+    if (lists.length > seen) return lists.at(-1).slice(8, -1).split(' ');
+  }
+  assert.fail(`no list: ${appLog.join('')}`);
+}
+
+/** Runs `act` and expects the extension to ask; returns the popup. */
+async function asked(act) {
+  await closePopups();
+  await act();
+  let opened = null;
+  for (let i = 0; i < 50 && !opened; i += 1) {
+    await sleep(100);
+    opened = await popupTarget();
+  }
+  assert.ok(opened, 'the extension did not open its popup');
+  await closePopups();
+  // Reopened by a toolbar click, which this harness can attach to.
+  const popup = await openPopup();
+  for (let i = 0; i < 40; i += 1) {
+    await sleep(250);
+    if (/this password\?/.test(await popup.text())) {
+      await sleep(700);
+      return popup;
+    }
+  }
+  assert.fail(`no question: ${await popup.text()}`);
+}
+
+async function notAsked(act) {
+  await closePopups();
   await act();
   await sleep(2000);
-  assert.equal(saves().length, seen, saves().at(-1));
+  assert.equal(await popupTarget(), null, 'the extension asked');
+}
+
+/** Runs `act`, answers with the button showing `answer`, and waits. */
+async function save(act, answer = 'Save') {
+  const popup = await asked(act);
+  assert.ok(await popup.press(answer), `no ${answer} button: ${await popup.text()}`);
+  await sleep(1000);
 }
 
 const signIn = async (username, password) => {
@@ -439,35 +476,28 @@ const signIn = async (username, password) => {
   await page.click('button');
 };
 
-test('with access granted, typed logins are offered for saving', async () => {
-  const granted = path.join(tmp, 'extension-granted');
-  fs.cpSync(extensionDir, granted, { recursive: true });
-  const file = path.join(granted, 'manifest.json');
-  const manifest = JSON.parse(fs.readFileSync(file, 'utf8'));
-  manifest.host_permissions = manifest.optional_host_permissions;
-  fs.writeFileSync(file, JSON.stringify(manifest));
+test('the extension asks about typed logins and saves only when told', async () => {
+  const first = () => signIn('new-user', 'first-pw-111');
+  await save(first, 'Not now');
+  assert.ok(!(await savedLogins()).includes('new-user:first-pw-111'));
+  await save(first);
+  assert.ok((await savedLogins()).includes('new-user:first-pw-111'));
+  await notAsked(first);
 
-  await context.close();
-  const profile = path.join(tmp, 'profile-granted');
-  fs.mkdirSync(profile);
-  if (!windows) registerHost(profile);
-  const env = { ...process.env, LOKI_DATA_DIR: path.join(tmp, 'data'), LOKI_NO_AUTOSTART: '1' };
-  await launch(granted, profile, env);
-  await go(`${SITE}/login`);
-  await submitCode(await newCode());
-  await sleep(2000);
-
-  assert.equal(await nextSave(() => signIn('new-user', 'first-pw-111')),
-    'save prompt user=new-user existing=0');
+  const popup = await asked(() => signIn('new-user', 'second-pw-222'));
+  assert.match(await popup.text(), /Update this password/);
+  assert.ok((await savedLogins()).includes('new-user:first-pw-111'), 'saved before the answer');
+  assert.ok(await popup.press('Update'));
   await sleep(1000);
-  await noSave(() => signIn('new-user', 'first-pw-111'));
-  assert.equal(await nextSave(() => signIn('new-user', 'second-pw-222')),
-    'save prompt user=new-user existing=1');
+  const logins = await savedLogins();
+  assert.ok(logins.includes('new-user:second-pw-222'), logins.join());
+  assert.ok(!logins.includes('new-user:first-pw-111'), logins.join());
+  assert.ok(!appLog.join('').includes('prompt pairing=false'), 'the app showed a prompt');
 });
 
 test('a script that fills and submits the form raises nothing', async () => {
   await go(`${SITE}/login`);
-  await noSave(() => page.evaluate(() => {
+  await notAsked(() => page.evaluate(() => {
     document.querySelector('[name=username]').value = 'scripted';
     const password = document.querySelector('[name=password]');
     password.value = 'scripted-pw';
@@ -480,7 +510,8 @@ test('a sign-in that submits no form is offered', async () => {
   await go(`${SITE}/scripted`);
   await page.fill('[name=username]', 'spa-user');
   await page.fill('[name=password]', 'spa-pw-333');
-  assert.equal(await nextSave(() => page.click('button')), 'save prompt user=spa-user existing=0');
+  await save(() => page.click('button'));
+  assert.ok((await savedLogins()).includes('spa-user:spa-pw-333'));
 });
 
 test('a sign-up is offered only when the two passwords match', async () => {
@@ -488,10 +519,10 @@ test('a sign-up is offered only when the two passwords match', async () => {
   await page.fill('[name=email]', 'new@example.com');
   await page.fill('[name=password]', 'joined-pw-444');
   await page.fill('[name=repeat]', 'joined-pw-445');
-  await noSave(() => page.click('button'));
+  await notAsked(() => page.click('button'));
   await page.fill('[name=repeat]', 'joined-pw-444');
-  assert.equal(await nextSave(() => page.click('button')),
-    'save prompt user=new@example.com existing=0');
+  await save(() => page.click('button'));
+  assert.ok((await savedLogins()).includes('new@example.com:joined-pw-444'));
 });
 
 test('a two-step sign-in keeps the username from the first step', async () => {
@@ -500,15 +531,15 @@ test('a two-step sign-in keeps the username from the first step', async () => {
   await page.click('button');
   await page.waitForSelector('[name=password]');
   await page.fill('[name=password]', 'step-pw-555');
-  assert.equal(await nextSave(() => page.click('button')),
-    'save prompt user=two-step-user existing=0');
+  await save(() => page.click('button'));
+  assert.ok((await savedLogins()).includes('two-step-user:step-pw-555'));
 });
 
 test('a card security code is not taken for a password', async () => {
   await go(`${SITE}/payment`);
   await page.fill('[name=cardholder]', 'A Person');
   await page.fill('[name=cvv]', '123');
-  await noSave(() => page.click('button'));
+  await notAsked(() => page.click('button'));
 });
 
 test('the popup button saves what is on the page', async () => {
@@ -519,6 +550,52 @@ test('the popup button saves what is on the page', async () => {
     document.querySelector('[name=password]').value = 'button-pw-666';
   });
   const popup = await pairedPopup('Save login from this page');
-  assert.equal(await nextSave(() => popup.choose('Save login from this page')),
-    'save prompt user=button-user existing=0');
+  assert.ok(await popup.press('Save login from this page'));
+  await sleep(1500);
+  assert.match(await popup.text(), /Save this password/);
+  assert.ok(await popup.press('Save'));
+  await sleep(1000);
+  assert.ok((await savedLogins()).includes('button-user:button-pw-666'));
 });
+
+/** Where the list under a field is; its contents are closed to the page. */
+const listBox = async () => {
+  await page.waitForSelector('[data-loki]', { state: 'attached', timeout: 10_000 });
+  await sleep(600);
+  return page.evaluate(() => {
+    const box = document.querySelector('[data-loki]').getBoundingClientRect();
+    return { x: box.x, y: box.y, height: box.height };
+  });
+};
+
+test('clicking a field offers the login, and picking it fills', async () => {
+  await go(`${SITE}/login`);
+  await sleep(1000);
+  assert.equal(await page.locator('[data-loki]').count(), 0, 'shown before a click');
+  await page.click('[name=username]');
+  const box = await listBox();
+  assert.deepEqual(await fields(page), EMPTY, 'filled before a login was picked');
+  // The first row, under the heading.
+  await page.mouse.click(box.x + 40, box.y + 45);
+  await page.waitForFunction(() => document.querySelector('[name=password]').value !== '',
+    null, { timeout: 10_000 });
+  assert.deepEqual(await fields(page), FILLED);
+});
+
+test('a faded list ignores clicks', async () => {
+  await go(`${SITE}/login`);
+  await page.click('[name=password]');
+  const box = await listBox();
+  await page.evaluate(() => (document.documentElement.style.opacity = '0.2'));
+  await page.mouse.click(box.x + 40, box.y + 45);
+  await sleep(1500);
+  assert.deepEqual(await fields(page), EMPTY);
+});
+
+test('another site gets no list', async () => {
+  await go(`${OTHER}/login`);
+  await page.click('[name=password]');
+  await sleep(2000);
+  assert.equal(await page.locator('[data-loki]').count(), 0);
+});
+

@@ -1,14 +1,17 @@
-// Pairing and saving run here, not in the popup: Loki's approval prompt takes
-// focus from the browser, which closes the popup. The open native port keeps
-// this worker alive until the user answers.
+// Pairing runs here, not in the popup: Loki's approval prompt takes focus from
+// the browser, which closes the popup. The open native port keeps this worker
+// alive until the user answers. A login waiting to be saved is held here too,
+// in memory only, until the popup says what to do with it.
 
-import { HOST, SITES, browserName, fillableOrigin, hostFailure, replyFailure } from "./lib.js";
+import { fillLogin } from "./fill.js";
+import { HOST, browserName, fillableOrigin, hostFailure, replyFailure } from "./lib.js";
 
 // Longer than the app's own 60 second limit on its prompt.
 const PAIR_TIMEOUT_MS = 90_000;
 /** How long the username of a two-step sign-in is remembered. */
 const USERNAME_MS = 5 * 60_000;
-const CAPTURE = "capture";
+/** How long an unanswered "Save this password?" is kept. */
+const PENDING_MS = 3 * 60_000;
 
 let pending = null;
 let lastFailure = null;
@@ -76,10 +79,31 @@ function ask(request) {
   });
 }
 
-/** Says on the icon, and in the popup, why a login was not saved. */
-async function report(problem) {
-  await chrome.storage.session?.set({ saveProblem: problem });
-  await chrome.action?.setBadgeText({ text: problem ? "!" : "" });
+const badge = (text) => chrome.action?.setBadgeText({ text });
+
+/** The login waiting for an answer, or `null`. Holds the password. */
+async function pendingSave() {
+  const found = (await chrome.storage.session.get("pendingSave")).pendingSave;
+  if (found && Date.now() - found.at < PENDING_MS) return found;
+  if (found) await forget();
+  return null;
+}
+
+async function forget() {
+  await chrome.storage.session.remove("pendingSave");
+  await badge("");
+}
+
+async function neverSave() {
+  return (await chrome.storage.local.get("neverSave")).neverSave ?? [];
+}
+
+/** Sends the pending login as `type`, with the pairing token. */
+async function askAbout(type, { url, username, password }, extra) {
+  const { token } = await chrome.storage.local.get("token");
+  const { reply } = await ask({ type, token, url, username, password, ...extra });
+  if (reply?.code === "not_paired") await chrome.storage.local.remove("token");
+  return reply;
 }
 
 const userKey = (tabId) => `user:${tabId}`;
@@ -91,50 +115,86 @@ async function rememberedUsername(tabId, origin) {
   return found?.origin === origin && Date.now() - found.at < USERNAME_MS ? found.username : "";
 }
 
-async function saveLogin({ url, tabId, username, password }) {
+/** Holds a typed login and asks about it, unless there is nothing to ask. */
+async function offerSave({ url, tabId, username, password }, { open = true } = {}) {
   const origin = fillableOrigin(url);
   const { token } = await chrome.storage.local.get("token");
   if (!origin || !token || typeof password !== "string" || !password) return;
-  const name = username || (await rememberedUsername(tabId, origin));
-  const { reply, failure } = await ask({
-    type: "browser_save",
-    token,
-    url,
-    username: String(name),
-    password,
-  });
-  if (reply?.type === "ok") return report(null);
-  // Dismissed in Loki, or another save prompt is already up.
-  if (reply?.code === "denied") return;
-  const why = failure ?? replyFailure(reply);
-  if (why.code === "not_paired") await chrome.storage.local.remove("token");
   const host = new URL(url).host;
-  const detail = why.state === "locked" ? "Loki was locked." : (why.detail ?? "");
-  await report(`The login for ${host} was not saved. ${detail}`.trim());
+  if ((await neverSave()).includes(host)) return;
+  const name = username || (await rememberedUsername(tabId, origin));
+  const login = { url, host, username: String(name), password, at: Date.now() };
+  const reply = await askAbout("browser_check", login);
+  // Already saved. While Loki is locked this is not known, so ask anyway.
+  if (reply?.type === "save_state" ? !reply.save : reply?.code !== "locked") return;
+  await chrome.storage.session.set({ pendingSave: login });
+  await badge("?");
+  // Fails if no browser window has focus; the badge is then the way in.
+  if (open) await chrome.action?.openPopup?.().catch(() => {});
 }
 
-/** Registers the capture script while the user allows it on all sites. */
-async function syncCapture() {
-  if (!chrome.scripting?.registerContentScripts) return;
-  const granted = await chrome.permissions.contains({ origins: SITES });
-  const registered = await chrome.scripting.getRegisteredContentScripts({ ids: [CAPTURE] });
-  if (granted && registered.length === 0) {
-    await chrome.scripting.registerContentScripts([
-      { id: CAPTURE, matches: SITES, js: ["read.js", "capture.js"], runAt: "document_idle" },
-    ]);
-  } else if (!granted && registered.length > 0) {
-    await chrome.scripting.unregisterContentScripts({ ids: [CAPTURE] });
+/** What the popup shows about the pending login. Never the password. */
+async function pendingQuestion() {
+  const login = await pendingSave();
+  if (!login) return null;
+  const { host, username } = login;
+  const reply = await askAbout("browser_check", login);
+  if (reply?.type === "save_state") {
+    if (!reply.save) return forget().then(() => null);
+    const existing = reply.existing.map(({ id, title }) => ({ id, title }));
+    return { host, username, existing };
   }
+  return { host, username, locked: reply?.code === "locked", existing: [] };
 }
 
-// One at a time: registering the same script twice is an error.
-let syncing = Promise.resolve();
-const sync = () => (syncing = syncing.then(syncCapture).catch(console.error));
+/** Acts on the popup's answer: "new", "update", "never" or "no". */
+async function answerSave({ choice, id }) {
+  const login = await pendingSave();
+  if (!login) return { ok: false, detail: "That login is no longer waiting. Sign in again." };
+  if (choice === "never") {
+    await chrome.storage.local.set({ neverSave: [...(await neverSave()), login.host] });
+  }
+  if (choice !== "new" && choice !== "update") return forget().then(() => ({ ok: true }));
+  const reply = await askAbout("browser_save", login, choice === "update" ? { update: id } : {});
+  if (reply?.type === "ok") return forget().then(() => ({ ok: true }));
+  // Kept, so that the user can unlock Loki and press the button again.
+  const why = replyFailure(reply);
+  return {
+    ok: false,
+    detail: why.state === "locked" ? "Loki is locked. Unlock it, then try again." : why.detail,
+  };
+}
 
-chrome.permissions?.onAdded.addListener(sync);
-chrome.permissions?.onRemoved.addListener(sync);
-chrome.runtime.onInstalled?.addListener(sync);
-chrome.runtime.onStartup?.addListener(sync);
+/** The logins to list under a field on the page at `url`. */
+async function suggestions(url) {
+  const { token } = await chrome.storage.local.get("token");
+  if (!token) return {};
+  // Asked first: listing while locked would raise Loki's window.
+  const { reply: status } = await ask({ type: "status" });
+  if (status?.type !== "status" || !status.vault_exists) return {};
+  if (status.locked) return { locked: true };
+  const { reply } = await ask({ type: "browser_logins", token, url });
+  if (reply?.code === "not_paired") await chrome.storage.local.remove("token");
+  if (reply?.type !== "entries") return {};
+  return { entries: reply.entries.map(({ id, title, username }) => ({ id, title, username })) };
+}
+
+/** Fills the login picked under a field, into the document that asked. */
+async function fillChosen({ url, tab, documentId }, id) {
+  const { token } = await chrome.storage.local.get("token");
+  if (!token || !documentId) return;
+  const { reply } = await ask({ type: "browser_fill", token, id, url });
+  if (reply?.type !== "fill") return;
+  await chrome.scripting
+    .executeScript({
+      target: { tabId: tab.id, documentIds: [documentId] },
+      func: fillLogin,
+      args: [fillableOrigin(url), reply.username, reply.password],
+    })
+    // The page has navigated away.
+    .catch(() => {});
+}
+
 // Content scripts have no business reading the pairing token.
 chrome.storage.local.setAccessLevel?.({ accessLevel: "TRUSTED_CONTEXTS" })?.catch(() => {});
 
@@ -146,17 +206,33 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     const tabId = sender.tab.id;
     if (message?.type === "capture") {
       const { username, password } = message;
-      saveLogin({ url: sender.url, tabId, username, password });
+      offerSave({ url: sender.url, tabId, username, password });
+    } else if (message?.type === "suggest") {
+      suggestions(sender.url).then(sendResponse, () => sendResponse({}));
+      return true;
+    } else if (message?.type === "choose") {
+      fillChosen(sender, String(message.id));
+    } else if (message?.type === "unlock") {
+      ask({ type: "show_window" });
     } else if (message?.type === "capture_username") {
       const username = String(message.username).slice(0, 256);
       chrome.storage.session?.set({ [userKey(tabId)]: { origin, username, at: Date.now() } });
     }
     return false;
   }
+  // From here on, only the popup.
   if (message?.type === "save") {
-    const { url, tabId, username, password } = message;
-    saveLogin({ url, tabId, username, password });
-    return false;
+    // The popup is already open and shows the question itself.
+    offerSave(message, { open: false }).then(pendingQuestion).then(sendResponse);
+    return true;
+  }
+  if (message?.type === "pending_save") {
+    pendingQuestion().then(sendResponse, () => sendResponse(null));
+    return true;
+  }
+  if (message?.type === "save_answer") {
+    answerSave(message).then(sendResponse);
+    return true;
   }
   if (message?.type === "pair") {
     // A reopened popup sends no code: it joins the request already waiting, and

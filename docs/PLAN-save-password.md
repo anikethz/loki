@@ -1,6 +1,6 @@
 # Plan: "Save this password?"
 
-Status: built. Two differences from the plan below: "Never for this site" shows on update prompts too, and a login with no username is compared with all the site's entries.
+Status: built, but superseded in part: the question is now asked in the extension popup, not in the app (see README and CONTRACTS). Saving was also made always on, replacing the opt-in and optional permissions described below. Other differences: "Never for this site" shows on update prompts too, and a login with no username is compared with all the site's entries.
 
 ## What the user sees
 

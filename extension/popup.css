@@ -123,11 +123,27 @@ button:disabled {
   gap: 8px;
 }
 
-#offer-row {
+#save-user {
+  color: CanvasText;
+}
+
+#save-entry-row {
   display: flex;
   align-items: center;
   gap: 6px;
-  margin-top: 10px;
+  margin-bottom: 8px;
+}
+
+#save-entry {
+  flex: 1;
+  min-width: 0;
+}
+
+#save-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 8px;
 }
 
 .login {

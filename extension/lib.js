@@ -3,9 +3,6 @@
 
 export const HOST = "com.loki.bridge";
 
-/** What "Offer to save passwords" needs access to. */
-export const SITES = ["http://*/*", "https://*/*"];
-
 /** What the popup shows in each state: heading, explanation and buttons. */
 export const STATES = {
   loading: { title: "Contacting Loki…", detail: "", buttons: [] },
@@ -45,6 +42,7 @@ export const STATES = {
     detail: "Add one in the Loki app, with this site’s address.",
     buttons: ["open-app", "retry", "save"],
   },
+  confirm_save: { title: "Save this password?", detail: "", buttons: [] },
   unsupported: {
     title: "This page can’t be filled",
     detail: "Loki fills only ordinary http and https pages.",

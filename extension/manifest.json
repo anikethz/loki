@@ -2,11 +2,18 @@
   "manifest_version": 3,
   "name": "Loki",
   "version": "0.1.0",
-  "description": "Fill logins from your local Loki vault, only when you click.",
+  "description": "Fill and save logins with your local Loki vault.",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAskKUduJ5wRBAiy2Wt4+/4qRL8CwcledtjzS9brvUoTsqKX7uiC/paAyO7l5tmTB1Kd50ValyRFIkRkTX4VhTKwtTz87m7/Ccqf4sU0KPzjmerbmy5KVDMSDwXlSEoAipWjiFL4Fgq7ZX4TG16VGFAbZjGz3b/2n9kPiUjUNlOYtT7ywIUvtrtySQINcIUMFYIJN7o61RSfSvMzjq5fyTEjsQiDEu9OkFBi08PB88p6R5DZ8R6XRuTs1+vy1eGlliizu851qKB5uaU167YIldHqMtOLPRrbG4F9s7JaXnuBPOTUnD+e0JEPS22wJT1l9Ab2CScIjWGNuBByJecgHFdwIDAQAB",
   "minimum_chrome_version": "106",
   "permissions": ["activeTab", "scripting", "nativeMessaging", "storage"],
-  "optional_host_permissions": ["http://*/*", "https://*/*"],
+  "host_permissions": ["http://*/*", "https://*/*"],
+  "content_scripts": [
+    {
+      "matches": ["http://*/*", "https://*/*"],
+      "js": ["read.js", "capture.js", "suggest.js"],
+      "run_at": "document_idle"
+    }
+  ],
   "icons": {
     "16": "icons/16.png",
     "32": "icons/32.png",

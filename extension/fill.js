@@ -52,7 +52,9 @@ export function fillLogin(origin, username, password) {
     input.getAttribute("name") === "q" ||
     /search|query|captcha|otp|coupon|promo|newsletter|subscribe/i.test(label(input));
 
-  const inputs = Array.from(document.querySelectorAll("input")).filter(visible);
+  const form = document.activeElement?.form;
+  const within = form?.querySelector("input") ? form : document;
+  const inputs = Array.from(within.querySelectorAll("input")).filter(visible);
   const passwords = inputs.filter((input) => input.type === "password");
   const texts = inputs.filter(
     (input) => ["text", "email", "tel"].includes(input.type) && !isOther(input),
