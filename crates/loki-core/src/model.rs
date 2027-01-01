@@ -104,8 +104,6 @@ pub struct PairedBrowser {
 pub struct Settings {
     pub auto_lock_minutes: u32,
     pub paired_browsers: Vec<PairedBrowser>,
-    /// Hosts for which the browser is never offered "Save this password?".
-    pub never_save_hosts: Vec<String>,
 }
 
 impl Default for Settings {
@@ -113,7 +111,6 @@ impl Default for Settings {
         Self {
             auto_lock_minutes: 10,
             paired_browsers: Vec::new(),
-            never_save_hosts: Vec::new(),
         }
     }
 }

@@ -110,6 +110,7 @@ fn serve(
                 | Request::BrowserPair { .. }
                 | Request::BrowserLogins { .. }
                 | Request::BrowserFill { .. }
+                | Request::BrowserCheck { .. }
                 | Request::BrowserSave { .. }),
             ) => call(&request).unwrap_or_else(|e| error(ErrorCode::Internal, e.to_string())),
             _ => error(ErrorCode::Invalid, "the browser cannot make that request"),

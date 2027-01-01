@@ -10,10 +10,9 @@ use std::time::{Duration, Instant};
 
 use egui::{FontId, PointerButton, TextStyle};
 use loki_core::protocol::ClientKind;
-use uuid::Uuid;
 
-use super::{app::App, settings::change_settings, visible};
-use crate::session::{ApprovalAction, PendingApproval, SaveChoice};
+use super::{app::App, visible};
+use crate::session::{ApprovalAction, PendingApproval};
 
 const ARM_DELAY: Duration = Duration::from_secs(1);
 
@@ -107,7 +106,6 @@ fn wants(action: &ApprovalAction) -> &'static str {
         ApprovalAction::UpdateEntry { .. } => "wants to change an entry",
         ApprovalAction::DeleteEntry => "wants to delete an entry",
         ApprovalAction::PairBrowser => "asks to be paired for autofill",
-        ApprovalAction::SaveLogin { .. } => "offers to save a login",
     }
 }
 
@@ -153,50 +151,6 @@ fn short_value(ui: &mut egui::Ui, label: &str, text: &str) {
                 );
             }
         });
-}
-
-/// The question asked by a save prompt, which names no client action.
-fn save_details(ui: &mut egui::Ui, pending: &PendingApproval, target: &mut Option<Uuid>) {
-    let ApprovalAction::SaveLogin {
-        url,
-        username,
-        existing,
-        ..
-    } = &pending.request.action
-    else {
-        return;
-    };
-    ui.heading(if existing.is_empty() {
-        "Save this password?"
-    } else {
-        "Update this password?"
-    });
-    ui.add_space(6.0);
-    short_value(ui, "Website", url);
-    ui.add_space(4.0);
-    short_value(ui, "Username", username);
-    ui.add_space(4.0);
-    short_value(
-        ui,
-        "Sent by (self-reported, unverified)",
-        &pending.request.client_name,
-    );
-    if !existing.is_empty() {
-        ui.add_space(8.0);
-        ui.label(
-            "The password is different from the saved one. Updating replaces it. If you are \
-             not sure the new one works, save it as a new entry.",
-        );
-        if existing.len() > 1 {
-            ui.label(egui::RichText::new("Entry to update").weak());
-            for entry in existing {
-                let title = visible::line(&entry.title);
-                ui.radio_value(target, Some(entry.id), title);
-            }
-        } else {
-            short_value(ui, "Entry", &existing[0].title);
-        }
-    }
 }
 
 fn details(ui: &mut egui::Ui, pending: &PendingApproval) {
@@ -274,8 +228,6 @@ fn details(ui: &mut egui::Ui, pending: &PendingApproval) {
             );
             ui.label("Pair it only if you just typed the pairing code into your own browser.");
         }
-        // Drawn by `save_details` instead.
-        ApprovalAction::SaveLogin { .. } => {}
     }
 
     if let Some(entry) = &request.entry
@@ -320,20 +272,6 @@ impl App {
         ui.ctx().request_repaint_after(next);
 
         let mut answer = None;
-        let save = match &pending.request.action {
-            ApprovalAction::SaveLogin { host, existing, .. } => {
-                Some((host.clone(), existing.first().map(|e| e.id)))
-            }
-            _ => None,
-        };
-        // The entry an update would change; the first until the user picks.
-        let mut target = self
-            .save_target
-            .filter(|(prompt, _)| *prompt == id)
-            .map(|(_, entry)| entry)
-            .or_else(|| save.as_ref().and_then(|(_, first)| *first));
-        let mut choice = None;
-        let mut never = None;
         egui::Panel::bottom("prompt-buttons").show(ui, |ui| {
             ui.add_space(8.0);
             let read = self.gate.read(id);
@@ -343,54 +281,25 @@ impl App {
                     "There is more below. Scroll to the end before you can approve.",
                 );
             }
-            ui.horizontal_wrapped(|ui| {
+            ui.horizontal(|ui| {
                 let size = egui::vec2(130.0, 32.0);
-                let refuse = if save.is_some() { "Not now" } else { "Deny" };
-                if ui.add(egui::Button::new(refuse).min_size(size)).clicked() {
+                if ui.add(egui::Button::new("Deny").min_size(size)).clicked() {
                     answer = Some(false);
                 }
-                if let Some((host, _)) = &save
-                    && ui
-                        .add(egui::Button::new("Never for this site").min_size(size))
-                        .clicked()
-                {
-                    never = Some(host.clone());
-                }
                 ui.add_space(24.0);
-                let gate = &self.gate;
-                let approve = |ui: &mut egui::Ui, label: &str| {
-                    let button =
-                        ui.add_enabled(armed && read, egui::Button::new(label).min_size(size));
-                    // Only the mouse may press it, so never let it hold the
-                    // keyboard.
-                    if button.has_focus() {
-                        button.surrender_focus();
-                    }
-                    button.clicked_by(PointerButton::Primary) && gate.accepts(id)
-                };
-                match (&save, target) {
-                    (Some(_), Some(entry)) => {
-                        if approve(ui, "Save as new") {
-                            choice = Some(SaveChoice::New);
-                        }
-                        if approve(ui, "Update") {
-                            choice = Some(SaveChoice::Update(entry));
-                        }
-                    }
-                    (Some(_), None) => {
-                        if approve(ui, "Save") {
-                            choice = Some(SaveChoice::New);
-                        }
-                    }
-                    (None, _) => {
-                        if approve(ui, allow_label(&pending.request.action)) {
-                            answer = Some(true);
-                        }
-                    }
+                let allow = ui.add_enabled(
+                    armed && read,
+                    egui::Button::new(allow_label(&pending.request.action)).min_size(size),
+                );
+                // Only the mouse may press it, so never let it hold the keyboard.
+                if allow.has_focus() {
+                    allow.surrender_focus();
+                }
+                if allow.clicked_by(PointerButton::Primary) && self.gate.accepts(id) {
+                    answer = Some(true);
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let what = if save.is_some() { "Closes" } else { "Denied" };
-                    ui.label(format!("{what} in {} s", left.as_secs_f32().ceil()));
+                    ui.label(format!("Denied in {} s", left.as_secs_f32().ceil()));
                 });
             });
             ui.add_space(8.0);
@@ -402,13 +311,7 @@ impl App {
                 // A new prompt starts at its top.
                 .id_salt(id)
                 .auto_shrink(false)
-                .show(ui, |ui| {
-                    if save.is_some() {
-                        save_details(ui, pending, &mut target);
-                    } else {
-                        details(ui, pending);
-                    }
-                });
+                .show(ui, |ui| details(ui, pending));
             let unseen = output.content_size.y
                 - output.state.clamped_offset().y
                 - output.inner_rect.height();
@@ -417,23 +320,6 @@ impl App {
             }
         });
 
-        self.save_target = target.map(|entry| (id, entry));
-        if let Some(host) = never {
-            // Written here: no message from a client can change settings.
-            let result = self.session.with_vault(|vault| {
-                change_settings(vault, |settings| {
-                    if !settings.never_save_hosts.contains(&host) {
-                        settings.never_save_hosts.push(host);
-                    }
-                })
-            });
-            self.saved(result);
-            answer = Some(false);
-        }
-        if let Some(choice) = choice {
-            self.session.resolve_save(id, choice);
-            ui.ctx().request_repaint();
-        }
         if let Some(approved) = answer {
             self.session.resolve(id, approved);
             ui.ctx().request_repaint();

@@ -9,7 +9,7 @@
 
 ## About
 
-Loki is an **agent-native password manager for Windows, Linux and macOS**. It is built for AI agents to work with: they find and use your logins over MCP, and you decide for each password whether they must ask first. It is written in Rust, keeps everything in one encrypted file on your machine, and also fills logins in Chromium browsers when you click.
+Loki is an **agent-native password manager for Windows, Linux and macOS**. It is built for AI agents to work with: they find and use your logins over MCP, and you decide for each password whether they must ask first. It is written in Rust, keeps everything in one encrypted file on your machine, and also fills and saves logins in Chromium browsers.
 
 ![Loki's entry list](assets/screenshot.png)
 
@@ -19,8 +19,8 @@ Loki is an **agent-native password manager for Windows, Linux and macOS**. It is
 - Desktop app for Windows, Linux and macOS, with a tray icon and a resource saver mode.
 - MCP server, so AI agents can find and use logins. **You decide per password whether they must ask.**
 - `run_with_secret`: an agent can use a password, for example to open an encrypted PDF, without seeing it.
-- Autofill for Chrome, Edge, Brave and Chromium. It fills only when you click.
-- "Save this password?" for logins you type in the browser, if you turn it on.
+- Autofill for Chrome, Edge, Brave and Chromium. Click a login field and pick a login.
+- "Save this password?" when you sign in or sign up.
 - Password generator, clipboard clearing after 30 seconds and auto-lock after 10 idle minutes.
 
 ## Quick start
@@ -125,17 +125,19 @@ You see the exact program and arguments and approve them. Loki sends the passwor
 1. In the app, open **Settings** and choose **Install browser integration**. If you later move the programs, do it again.
 2. Open `chrome://extensions` (or `edge://extensions`, `brave://extensions`), turn on **Developer mode**, choose **Load unpacked** and select the `extension` folder.
 3. In Loki's Settings choose **Pair a browser** to get a 6-digit code. Within two minutes, open the extension, type the code, click **Pair** and approve the prompt in Loki. Each code works for one attempt.
-4. On a login page, click the Loki icon or press `Alt+Shift+L`, then pick a login.
+4. On a login page, click the username or password field and pick a login. You can also click the Loki icon or press `Alt+Shift+L`.
 
-Loki matches the page against the URLs saved in your entries. It never fills on page load, never submits the form, and does not fill login forms inside frames.
+Loki matches the page against the URLs saved in your entries. It never fills without a click from you, never submits the form, and does not fill login forms inside frames.
+
+To do this the extension can read and change data on all websites.
 
 To remove the registration, run `loki-bridge install-browser --uninstall`.
 
 ### Saving passwords
 
-The popup has **Save login from this page**, which reads what you have typed, before you sign in. To be asked automatically, tick **Offer to save passwords when I sign in** and reload open pages. The browser will ask for access to all sites; without the tick, the extension has none.
+When you sign in or sign up, the extension asks whether to save the login; the Loki app shows nothing. If its popup does not open, click the Loki icon, which shows a `?`. The question is dropped after three minutes. If it misses one, the popup has **Save login from this page**, which reads what you have typed.
 
-Either way, Loki asks before saving anything. A changed password can update the entry or be saved as a new one. Updating replaces the old password: only `vault.loki.bak` keeps it, until the next save. **Never for this site** can be undone in Settings.
+Either way, nothing is saved until you answer. A changed password can update the entry or be saved as a new one. Updating replaces the old password: only `vault.loki.bak` keeps it, until the next save. **Never for this site** can be undone from the popup while on that site.
 
 Loki cannot tell whether a sign-in succeeded, so check the password was right before saving. Logins inside frames are not offered.
 
@@ -170,6 +172,7 @@ Everything except the file header is encrypted, including titles, usernames, URL
 
 - **Malware running as you.** This includes anything that can read the browser pairing token from your browser profile, which allows autofill requests without a prompt.
 - **What an agent receives.** A password returned over MCP enters the AI's context and may reach its provider.
+- **A stolen pairing token can change logins.** Saving from the browser needs no approval in the app, so whoever holds the token can add entries or replace passwords, up to 20 a minute and 200 an hour.
 - **"Allow without asking" entries.** Any program under your account can read them while the vault is unlocked. Client names in prompts are self-reported and cannot be verified.
 - **Copying for an agent that has a shell** is the same as showing it, because it can read the clipboard.
 - **The commands you approve.** A program can send the password elsewhere, or disguise it in its output (for example with base64). Each approved run also reveals whether output was withheld and the exit code. Interpreters such as `python script.py`, or libraries placed in the working folder, can capture the password.

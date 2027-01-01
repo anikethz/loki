@@ -1,9 +1,9 @@
 //! Host for `tests/autofill`: the real service over a throwaway vault.
 //!
-//! It plays the user for two things only. Browser pairing: a `pair` line on
+//! It plays the user for one thing only, browser pairing: a `pair` line on
 //! standard input opens the pairing window and prints the code, and the prompt
-//! that follows the right code is approved. Save prompts are answered with
-//! "Update" if there is an entry to update, else "Save". It refuses to run
+//! that follows the right code is approved. A `list` line prints the logins,
+//! which are all test data. It refuses to run
 //! unless `LOKI_DATA_DIR` is a new folder under the temporary directory.
 //! Arguments: the URL to save with the test login.
 
@@ -11,7 +11,7 @@ use std::{io::BufRead, thread, time::Duration};
 
 use loki_app::{
     service,
-    session::{ApprovalAction, SaveChoice, Session},
+    session::{ApprovalAction, Session},
 };
 use loki_core::{EntryDraft, KdfParams, Secret, Vault, paths};
 
@@ -70,20 +70,9 @@ fn main() {
                 && pending.id > seen
             {
                 seen = pending.id;
-                if let ApprovalAction::SaveLogin {
-                    username, existing, ..
-                } = &pending.request.action
-                {
-                    let choice = existing
-                        .first()
-                        .map_or(SaveChoice::New, |e| SaveChoice::Update(e.id));
-                    println!("save prompt user={username} existing={}", existing.len());
-                    user.resolve_save(pending.id, choice);
-                } else {
-                    let pairing = matches!(pending.request.action, ApprovalAction::PairBrowser);
-                    println!("prompt pairing={pairing}");
-                    user.resolve(pending.id, pairing);
-                }
+                let pairing = matches!(pending.request.action, ApprovalAction::PairBrowser);
+                println!("prompt pairing={pairing}");
+                user.resolve(pending.id, pairing);
             }
             thread::sleep(Duration::from_millis(20));
         }
@@ -93,6 +82,15 @@ fn main() {
     // Runs until the test closes standard input.
     for line in std::io::stdin().lock().lines() {
         let Ok(line) = line else { break };
+        if line == "list" {
+            let logins = session.with_vault(|v| {
+                v.entries()
+                    .iter()
+                    .map(|e| format!("{}:{}", e.username, e.password.expose()))
+                    .collect::<Vec<_>>()
+            });
+            println!("logins [{}]", logins.unwrap_or_default().join(" "));
+        }
         if line == "pair" {
             session.open_pairing_window();
             println!(

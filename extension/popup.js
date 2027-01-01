@@ -1,7 +1,6 @@
 import { fillLogin } from "./fill.js";
 import {
   HOST,
-  SITES,
   STATES,
   fillMessage,
   fillableOrigin,
@@ -26,7 +25,8 @@ function show(state, detail) {
   }
   $("pair-form").hidden = !view.buttons.includes("pair");
   $("pair-error").hidden = true;
-  $("offer-row").hidden = !view.buttons.includes("save");
+  $("save-form").hidden = state !== "confirm_save";
+  $("offer-again").hidden = true;
   $("logins").hidden = state !== "ready";
   if (state !== "ready") $("logins").replaceChildren();
   $("notice").hidden = true;
@@ -96,6 +96,10 @@ async function refresh() {
   show("loading");
   $("site").textContent = "";
 
+  // A login waiting to be saved comes before anything else.
+  const question = await chrome.runtime.sendMessage({ type: "pending_save" });
+  if (question?.host) return showQuestion(question);
+
   const status = await send({ type: "status" });
   if (!(await expect(status, "status"))) return;
   if (!status.vault_exists) return show("no_vault");
@@ -120,17 +124,57 @@ async function refresh() {
     show("ready");
     $("logins").replaceChildren(...reply.entries.map(loginItem));
   }
-  await showSaving();
+  await showNever();
 }
 
-/** The state of automatic saving, and why the last save failed, once. */
-async function showSaving() {
-  $("offer").checked = Boolean(await chrome.permissions?.contains({ origins: SITES }));
-  const problem = (await chrome.storage.session?.get("saveProblem"))?.saveProblem;
-  if (!problem) return;
-  notice(problem);
-  await chrome.storage.session.remove("saveProblem");
-  await chrome.action.setBadgeText({ text: "" });
+/** Offers to undo "Never for this site". */
+async function showNever() {
+  const { neverSave = [] } = await chrome.storage.local.get("neverSave");
+  $("offer-again").hidden = !neverSave.includes(new URL(page.url).host);
+}
+
+async function offerAgain() {
+  const host = new URL(page.url).host;
+  const { neverSave = [] } = await chrome.storage.local.get("neverSave");
+  await chrome.storage.local.set({ neverSave: neverSave.filter((saved) => saved !== host) });
+  $("offer-again").hidden = true;
+  notice("Loki will offer to save on this site.");
+}
+
+/** Buttons ignore clicks and keys for this long after they appear. */
+const ARM_MS = 500;
+let question = null;
+
+/** "Save this password?", or an update of one of the site's entries. */
+function showQuestion(asked) {
+  question = { ...asked, since: Date.now() };
+  const update = asked.existing.length > 0;
+  show("confirm_save", asked.locked ? "Loki is locked. Unlock it before saving." : "");
+  if (update) $("title").textContent = "Update this password?";
+  $("site").textContent = asked.host;
+  $("save-user").textContent = asked.username || "(no username)";
+  $("save-entry-row").hidden = !update;
+  $("save-entry").replaceChildren(
+    ...asked.existing.map((entry) => {
+      const option = document.createElement("option");
+      option.value = entry.id;
+      option.textContent = entry.title;
+      return option;
+    }),
+  );
+  $("save-entry").value = asked.existing[0]?.id ?? "";
+  $("save-new").textContent = update ? "Save as new" : "Save";
+  $("save-update").hidden = !update;
+  $("open-app").hidden = !asked.locked;
+}
+
+async function answer(choice) {
+  if (Date.now() - question.since < ARM_MS) return;
+  const id = $("save-entry").value;
+  const result = await chrome.runtime.sendMessage({ type: "save_answer", choice, id });
+  if (!result.ok) return notice(result.detail);
+  await refresh();
+  if (choice === "new" || choice === "update") notice("Saved to Loki.");
 }
 
 /** Saves what is typed on the page now. Loki asks before keeping it. */
@@ -148,20 +192,10 @@ async function saveFromPage() {
     return notice("The page changed, so nothing was saved.");
   }
   if (!login) return notice("Type the username and password on the page first.");
-  // Not awaited: Loki's window takes focus, which closes this popup.
-  chrome.runtime.sendMessage({ type: "save", url: page.url, tabId: page.tabId, ...login });
-  notice("Answer the question in Loki.");
-}
-
-/** Turning this on asks the browser for access to all sites. */
-async function toggleOffer() {
-  const wanted = $("offer").checked;
-  // Must be called straight from the click.
-  const done = wanted
-    ? await chrome.permissions.request({ origins: SITES })
-    : await chrome.permissions.remove({ origins: SITES });
-  $("offer").checked = wanted ? done : !done;
-  if (wanted && done) notice("Reload open pages for this to apply to them.");
+  const message = { type: "save", url: page.url, tabId: page.tabId, ...login };
+  const asked = await chrome.runtime.sendMessage(message);
+  if (asked) return showQuestion(asked);
+  notice("That login is already saved, or this site is never saved.");
 }
 
 // Vault text is only ever set through textContent.
@@ -245,5 +279,8 @@ $("pair-form").addEventListener("submit", submitCode);
 $("open-app").addEventListener("click", openApp);
 $("retry").addEventListener("click", refresh);
 $("save").addEventListener("click", saveFromPage);
-$("offer").addEventListener("change", toggleOffer);
+$("offer-again").addEventListener("click", offerAgain);
+for (const choice of ["new", "update", "never", "no"]) {
+  $(`save-${choice}`).addEventListener("click", () => answer(choice));
+}
 refresh();

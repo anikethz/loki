@@ -194,7 +194,7 @@ fn result(response: Response, done: Value) -> CallToolResult {
             ));
         }
         // Browser replies never answer an MCP request.
-        Response::Paired { .. } | Response::Fill { .. } => {
+        Response::Paired { .. } | Response::Fill { .. } | Response::SaveState { .. } => {
             return failed("internal: unexpected reply");
         }
     };

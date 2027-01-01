@@ -1,4 +1,4 @@
-// Registered only while "Offer to save passwords" is on. Notices a sign-in or
+// Notices a sign-in or
 // sign-up the user typed and hands it to the service worker, which asks Loki.
 // Runs after read.js, in the top frame only.
 

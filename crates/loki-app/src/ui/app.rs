@@ -59,8 +59,6 @@ pub struct App {
     /// A save was refused; offer to reload.
     pub(super) changed_on_disk: bool,
     pub(super) gate: Gate,
-    /// The entry picked at a save prompt, and that prompt's number.
-    pub(super) save_target: Option<(u64, uuid::Uuid)>,
     /// The session is locked up re-encrypting; it must not be asked anything.
     pub(super) changing_password: bool,
     pub(super) installing_browser: bool,
@@ -90,7 +88,6 @@ impl App {
             notice: None,
             changed_on_disk: false,
             gate: Gate::default(),
-            save_target: None,
             changing_password: false,
             installing_browser: false,
         }

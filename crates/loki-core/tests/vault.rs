@@ -132,7 +132,6 @@ fn settings_are_persisted() {
         .set_settings(Settings {
             auto_lock_minutes: 3,
             paired_browsers: vec![browser.clone()],
-            ..Default::default()
         })
         .unwrap();
     drop(vault);
